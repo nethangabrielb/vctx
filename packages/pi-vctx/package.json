@@ -1,8 +1,9 @@
 {
   "name": "pi-vctx",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Virtual memory for Pi and Oh My Pi coding agents, with a standalone TypeScript core.",
   "license": "MIT",
+  "homepage": "https://vctx.nethangabrielb.dev/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/nethangabrielb/vctx.git",

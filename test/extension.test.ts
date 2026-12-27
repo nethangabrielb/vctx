@@ -5,7 +5,6 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { VirtualContextStore } from "../packages/core/store.ts";
-import * as presentation from "../packages/omp-vctx/omp-ui.ts";
 import piVctxExtension, {
   formatAutoFlushNotification,
   formatFlushReason,
@@ -114,7 +113,6 @@ function createMockHarness(options: MockHarnessOptions) {
     storageRoot: path.join(options.cwd, "agent", "vctx"),
     thresholdTokens: options.ompThreshold,
     thresholdCompaction: false,
-    presentation,
   };
   if (options.ompThreshold) {
     registerVctx(pi, omp);
@@ -256,11 +254,11 @@ describe("automatic flush notifications and context_with_system", () => {
 
     assert.equal(
       formatAutoFlushNotification(1, 5200, "break_even"),
-      `⚡ pi-vctx folded 1 tool result (~${(5200).toLocaleString()} tokens reclaimed, break-even)`,
+      `⚡ VCTX folded 1 tool result (~${(5200).toLocaleString()} tokens reclaimed, break-even)`,
     );
     assert.equal(
       formatAutoFlushNotification(80, 104768, "hard_ceiling"),
-      `⚡ pi-vctx folded 80 tool results (~${(104768).toLocaleString()} tokens reclaimed, safety ceiling)`,
+      `⚡ VCTX folded 80 tool results (~${(104768).toLocaleString()} tokens reclaimed, safety ceiling)`,
     );
   });
 
@@ -292,7 +290,7 @@ describe("automatic flush notifications and context_with_system", () => {
       assert.equal(harness.notifications[0]!.level, "info");
       assert.match(
         harness.notifications[0]!.message,
-        /^⚡ pi-vctx folded \d+ tool results? \(~[\d,]+ tokens reclaimed, (?:break-even|safety ceiling|local high-water)\)$/,
+        /^◇ VCTX · ~[\d.]+k tokens saved · \d+ folded$/,
       );
 
       // Next turn with no new flush must not re-notify.
@@ -364,6 +362,8 @@ describe("extension integration hooks (read_ref, compaction, rehydration, calibr
         assert.ok(typeof page1.details.nextStartLine === "number");
         assert.match(page1.content[0]!.text, /truncated at 512B/);
         assert.equal(harness.appendedEntries.length, entriesBeforePin + 1);
+        await harness.runCommand("vctx", "status");
+        assert.match(harness.notifications.at(-1)!.message, /1 page fault.*1 pinned.*\/vctx pins/s);
 
         const missing = await harness.callTool("read_ref", { id: "obs_999" });
         assert.equal(missing.isError, true);
@@ -383,7 +383,10 @@ describe("extension integration hooks (read_ref, compaction, rehydration, calibr
       harness.setBranchEntries([response(10, 90), response(0, 0), response(10, 40, 50)]);
       harness.emit("session_start", {});
       await harness.runCommand("vctx", "status");
-      assert.match(harness.notifications.at(-1)!.message, /provider cache: turns=2 warmHit=40.0% overallHit=65.0%/);
+      const usage = harness.notifications.at(-1)!.message;
+      assert.match(usage, /130 of 200 tokens.*2 turns/s);
+      assert.match(usage, /40\.0% warm.*65\.0% overall/s);
+      assert.match(harness.statuses.at(-1)!.text, /40% reuse/);
       harness.setBranchEntries([response(100, 0)]);
       harness.emit("session_tree", {});
       harness.emit("message_end", { message: { role: "toolResult" } });
@@ -474,6 +477,11 @@ describe("extension integration hooks (read_ref, compaction, rehydration, calibr
       assert.match(paged.content[0]!.text, /file_1.ts line 1:/);
       await harness.runCommand("vctx", "status");
       assert.equal(paged.details.pinned, false);
+      const details = harness.notifications.at(-1)!.message;
+      assert.match(details, /1 batch.*\d+ folded.*\d+ refs?.*page faults?/s);
+      assert.doesNotMatch(details, /pin/i);
+      await harness.runCommand("vctx", "unpin");
+      assert.match(harness.notifications.at(-1)!.message, /\/vctx manifest/);
       await harness.runCommand("vctx", "flush");
       assert.match(harness.notifications.at(-1)!.message, /No cold outputs to fold/);
     } finally {

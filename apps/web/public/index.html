@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>VCTX — Virtual memory for coding agents</title>
-  <meta name="description" content="Cache-aware context compaction for Pi and Oh My Pi. Archive older turns locally and retrieve original tool output without a summarization call.">
+  <meta name="description" content="Cache-aware context compaction for Pi, Oh My Pi and OpenCode. Archive older turns locally and retrieve original tool output without a summarization call.">
   <link rel="canonical" href="https://vctx.nethangabrielb.dev/">
   <meta property="og:url" content="https://vctx.nethangabrielb.dev/">
   <meta property="og:title" content="VCTX — Virtual memory for coding agents">
-  <meta property="og:description" content="Keep long Pi and OMP sessions lean without losing access to earlier work.">
+  <meta property="og:description" content="Keep long Pi, OMP and OpenCode sessions lean without losing access to earlier work.">
   <meta property="og:type" content="website">
   <link rel="icon" href="mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="site.css">
@@ -20,11 +20,12 @@
       <div class="desk">
         <section id="install" aria-labelledby="headline">
           <h1 id="headline"><img src="memory.svg" width="556" height="148" alt="VCTX"></h1>
-          <p class="intro">Virtual context for Pi and Oh My Pi. VCTX archives older turns on disk. The agent can fetch the exact output with <a href="#commands"><code>read_ref</code></a>.</p>
+          <p class="intro">Virtual context for Pi, Oh My Pi and OpenCode. VCTX archives older turns on disk. The agent can fetch the exact output with <a href="#commands"><code>read_ref</code></a>.</p>
           <fieldset>
             <legend>Install for</legend>
             <label><input type="radio" name="agent" value="omp" checked>Oh My Pi</label>
             <label><input type="radio" name="agent" value="pi">Pi</label>
+            <label><input type="radio" name="agent" value="opencode">OpenCode</label>
           </fieldset>
           <article id="omp" aria-label="Oh My Pi installation">
           <div class="command"><pre><code>omp plugin marketplace add nethangabrielb/vctx &amp;&amp;
@@ -43,6 +44,14 @@ omp plugin upgrade omp-vctx@vctx</code></pre></div>
             <div class="command"><pre><code>pi update npm:pi-vctx</code></pre></div>
           </details>
           <p><a href="https://github.com/nethangabrielb/vctx#installing-in-pi">Pi setup notes ↗</a></p>
+          </article>
+          <article id="opencode" aria-label="OpenCode installation">
+          <div class="command"><pre><code>opencode plugin add github:nethangabrielb/vctx</code></pre></div>
+          <p>OpenCode 2.4.2 server and terminal UI. <a href="https://github.com/nethangabrielb/vctx#installing-in-opencode">Setup notes ↗</a></p>
+          <details>
+            <summary>Update the OpenCode plugin</summary>
+            <div class="command"><pre><code>opencode plugin update github:nethangabrielb/vctx</code></pre></div>
+          </details>
           </article>
           <p class="verify">Restart the agent and run <a href="#commands">/vctx status</a>.</p>
           <nav aria-label="Resources">
@@ -131,12 +140,13 @@ Expected 200, received 400</pre>
     <section class="entry" id="commands" aria-labelledby="command-title">
       <h2 id="command-title">Commands</h2>
       <div>
+        <p>Available in Pi, Oh My Pi and the OpenCode terminal:</p>
         <dl class="commands">
           <div><dt>/vctx status</dt><dd>Check the context window, cache hits and archive counts.</dd></div>
           <div><dt>/vctx manifest</dt><dd>Inspect the session’s archive ledger.</dd></div>
           <div><dt>/vctx flush</dt><dd>Archive eligible turns now. Recent turns stay in the prompt.</dd></div>
         </dl>
-        <p>To recover a result, ask the agent to call <code>read_ref({ id: "obs_042" })</code> with the result’s ID. Use a <code>gen_</code> ID for a whole capsule.</p>
+        <p>In all three agents, call <code>read_ref({ id: "manifest" })</code> to list capsules. Use a <code>gen_</code> ID for a whole capsule or an <code>obs_</code> ID for the original tool output.</p>
       </div>
     </section>
     <section id="benchmarks" class="entry" aria-labelledby="results">
@@ -202,7 +212,7 @@ Expected 200, received 400</pre>
         </details>
         <details>
           <summary>Does this replace native compaction?</summary>
-          <p>No. User messages, capsules and recent turns can still fill the window. Pi and OMP retain native compaction as a fallback when VCTX can’t free enough space.</p>
+          <p>No. User messages, capsules and recent turns can still fill the window. Pi, OMP and OpenCode retain native compaction as a fallback when VCTX can’t free enough space.</p>
         </details>
       </div>
     </section>

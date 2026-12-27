@@ -1,6 +1,8 @@
 {
   "compilerOptions": {
     "target": "ES2022",
+    "jsx": "preserve",
+    "jsxImportSource": "@opentui/solid",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "lib": ["ES2022"],
@@ -24,6 +26,6 @@
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["packages/**/*.ts", "test/**/*.ts"],
+  "include": ["packages/**/*.ts", "packages/**/*.tsx", "test/**/*.ts"],
   "exclude": ["node_modules", "**/dist"]
 }

@@ -8,5 +8,6 @@
   },
   "include": [
     "packages/**/*.ts"
-  ]
+  ],
+  "exclude": ["node_modules", "**/dist", "packages/opencode-vctx"]
 }
