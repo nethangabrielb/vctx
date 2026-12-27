@@ -48,6 +48,8 @@ importers:
 
   packages/omp-vctx: {}
 
+  packages/opencode-vctx: {}
+
   packages/pi-vctx:
     dependencies:
       '@earendil-works/pi-coding-agent':

@@ -1,6 +1,6 @@
 # VCTX — Virtual memory for coding agents
 
-[![npm version](https://img.shields.io/npm/v/pi-vctx?style=flat-square&logo=npm&logoColor=white&color=CB3837)](https://www.npmjs.com/package/pi-vctx) [![Pi Catalog](https://img.shields.io/badge/Pi-Catalog-2563EB?style=flat-square)](https://pi.dev/packages/pi-vctx)
+[![Pi package](https://img.shields.io/npm/v/pi-vctx?label=pi-vctx&style=flat-square&logo=npm&logoColor=white&color=CB3837)](https://www.npmjs.com/package/pi-vctx) [![Pi Catalog](https://img.shields.io/badge/Pi-Catalog-2563EB?style=flat-square)](https://pi.dev/packages/pi-vctx) [![OpenCode package](https://img.shields.io/npm/v/opencode-vctx?label=opencode-vctx&style=flat-square&logo=npm&logoColor=white&color=CB3837)](https://www.npmjs.com/package/opencode-vctx)
 
 VCTX archives older turns locally without an extra model call. Retrieve the original output with `read_ref`. Available for [Pi](#installing-in-pi), [Oh My Pi](#installing-in-omp), [OpenCode](#installing-in-opencode), and TypeScript through `pi-vctx/core`.
 
@@ -40,7 +40,7 @@ packages/
 ├── pi-vctx/          # Pi entry point and npm distribution
 ├── runtime/          # Shared settings and Pi/OMP session hooks
 ├── omp-vctx/         # OMP entry point, presentation and tool descriptions
-├── opencode-vctx/    # OpenCode server plugin and message translation
+├── opencode-vctx/    # OpenCode server, terminal UI and npm distribution
 └── core/             # Zero Pi imports (reusable in proxies or other harnesses)
     ├── types.ts      # Core types, checkpoints, metrics, and structural message contracts
     ├── store.ts      # L3 atomic disk store + normalized artifact keys + L2 manifest
@@ -105,13 +105,13 @@ In `auto` mode, local providers (`llama.cpp`, `ollama`, `vllm`, `sglang`, `lmstu
 
 ## Development & Benchmarks
 
-Use Node.js 22.19+ and the pnpm version in `package.json`. The workspace root is private. `packages/pi-vctx` publishes `pi-vctx` and its `pi-vctx/core` export. OMP loads the native adapter from a tagged checkout without a separate Pi installation. The npm package also retains the OMP entry point for existing npm users. OpenCode loads the `./server` and `./tui` exports from the same npm package.
+Use Node.js 22.19+ and the pnpm version in `package.json`. The workspace root is private. Pi installs `pi-vctx`, which also exposes `pi-vctx/core`. OpenCode installs `opencode-vctx` with its own `./server` and `./tui` entry points. Both packages build from the same core. OMP loads `omp-vctx` from a tagged checkout. The existing OMP entry point in `pi-vctx` remains available for npm installations.
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm run typecheck
 pnpm test
-pnpm run pack:pi
+pnpm run pack:hosts
 pnpm run check:web
 pnpm run check:release
 pnpm run bench:tier1
@@ -120,9 +120,9 @@ pnpm run bench:omp --report omp-replay.json
 
 **Website:** Serve `apps/web/public` directly (e.g. `python3 -m http.server 4173 --bind 127.0.0.1 --directory apps/web/public`). Use that directory as the static publish root for `vctx.nethangabrielb.dev`; no build command is required.
 
-**Releases:** Set the same version in the root and both adapter manifests. After CI passes, tag the merged commit `vX.Y.Z`. Stable tags publish the verified `pi-vctx` tarball through npm trusted publishing (`nethangabrielb/vctx`, `release.yml`) and create the GitHub release. Prereleases skip npm and the stable catalog.
+**Releases:** Set the same version in the root and all three adapter manifests. Run `pnpm run pack:hosts` to build the Pi and OpenCode tarballs. After CI passes, tag the merged commit `vX.Y.Z`. Stable tags publish both verified tarballs through npm trusted publishing (`nethangabrielb/vctx`, `release.yml`) and create the GitHub release. An already-published version must match the built tarball byte for byte. Prereleases skip npm and the stable catalog.
 
-**Marketplace:** After both stable releases are public, run `pnpm run marketplace:promote` from the release checkout with GitHub CLI authenticated. Submit the updated `.omp-plugin/marketplace.json` through a PR. Until that PR merges, OMP installs the previous stable version.
+**Marketplace:** After the stable GitHub release and both npm packages are public, run `pnpm run marketplace:promote` from the release checkout with GitHub CLI authenticated. Submit the updated `.omp-plugin/marketplace.json` through a PR. Until that PR merges, OMP installs the previous stable version.
 
 ### Real-world OMP performance
 
@@ -213,14 +213,16 @@ Check `/vctx status` for the effective OMP threshold. Refs and metrics live unde
 
 ## Installing in OpenCode
 
-OpenCode 2.4.2 loads the VCTX server and terminal UI from the `pi-vctx` npm package. A Pi installation is not required:
+OpenCode 2.4.2 loads the VCTX server and terminal UI from [`opencode-vctx`](https://www.npmjs.com/package/opencode-vctx). No Pi installation is required.
+
+**Migrating from v0.6.0?** Before installing, remove the exact package listed in OpenCode’s `plugins` configuration. Run `opencode plugin remove pi-vctx` for the default installation or `opencode plugin remove pi-vctx@0.6.0` for a pinned installation. For a project-local configuration, replace the old entry with `opencode-vctx` instead of adding a global copy. Leave the archive directory and plugin storage in place. Removing the OpenCode entry does not affect Pi.
 
 ```sh
-opencode plugin add pi-vctx
+opencode plugin add opencode-vctx
 opencode plugin list
 ```
 
-Restart OpenCode after installation. To update, run `opencode plugin update pi-vctx`. For local development, add the absolute path to the VCTX checkout (not a file) to the `plugins` array in `opencode.json` instead of installing a second copy.
+Restart OpenCode after installation. To update, run `opencode plugin update opencode-vctx`. For local development, add the absolute path to the VCTX checkout (not a file) to the `plugins` array in `opencode.json` instead of installing a second copy.
 
 VCTX projects capsules into primary model requests without rewriting the stored conversation. The original system instructions and user messages remain intact. OpenCode still manages native compaction. Agents without access to `read_ref` keep the original prompt.
 

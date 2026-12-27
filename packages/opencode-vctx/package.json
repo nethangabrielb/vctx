@@ -1,0 +1,20 @@
+{
+  "name": "opencode-vctx",
+  "version": "0.7.0",
+  "description": "Virtual memory for OpenCode, with a live prompt indicator, local archives and on-demand retrieval.",
+  "license": "MIT",
+  "homepage": "https://vctx.nethangabrielb.dev/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nethangabrielb/vctx.git",
+    "directory": "packages/opencode-vctx"
+  },
+  "type": "module",
+  "exports": {
+    "./server": "./dist/opencode-vctx/index.js",
+    "./tui": "./dist/opencode-vctx/tui.jsx"
+  },
+  "files": [
+    "dist"
+  ]
+}

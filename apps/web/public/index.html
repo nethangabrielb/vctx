@@ -46,11 +46,21 @@ omp plugin upgrade omp-vctx@vctx</code></pre></div>
           <p><a href="https://github.com/nethangabrielb/vctx#installing-in-pi">Pi setup notes ↗</a></p>
           </article>
           <article id="opencode" aria-label="OpenCode installation">
-          <div class="command"><pre><code>opencode plugin add pi-vctx</code></pre></div>
+          <div class="command"><pre><code>opencode plugin add opencode-vctx</code></pre></div>
           <p>OpenCode 2.4.2 server and terminal UI. <a href="https://github.com/nethangabrielb/vctx#installing-in-opencode">Setup notes ↗</a></p>
           <details>
+            <summary>Switch from pi-vctx (v0.6.0)</summary>
+            <p>Use the command that matches the old OpenCode installation. Pi is unaffected.</p>
+            <p>Default installation</p>
+            <div class="command"><pre><code>opencode plugin remove pi-vctx &amp;&amp;
+opencode plugin add opencode-vctx</code></pre></div>
+            <p>Pinned to v0.6.0</p>
+            <div class="command"><pre><code>opencode plugin remove pi-vctx@0.6.0 &amp;&amp;
+opencode plugin add opencode-vctx</code></pre></div>
+          </details>
+          <details>
             <summary>Update the OpenCode plugin</summary>
-            <div class="command"><pre><code>opencode plugin update pi-vctx</code></pre></div>
+            <div class="command"><pre><code>opencode plugin update opencode-vctx</code></pre></div>
           </details>
           </article>
           <p class="verify">Restart the agent and run <a href="#commands">/vctx status</a>.</p>

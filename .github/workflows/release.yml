@@ -42,13 +42,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: pnpm run check:web && pnpm run check:release --published
 
-      - name: Typecheck, test and pack the Pi distribution
-        run: pnpm run typecheck && pnpm test && pnpm run pack:pi
+      - name: Typecheck, test and pack Pi and OpenCode
+        run: pnpm run typecheck && pnpm test && pnpm run pack:hosts
 
       - uses: actions/upload-artifact@v4
         with:
-          name: npm-package
-          path: pi-vctx-*.tgz
+          name: npm-packages
+          path: |
+            pi-vctx-*.tgz
+            opencode-vctx-*.tgz
           if-no-files-found: error
 
   release:
@@ -224,13 +226,16 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
 
       - uses: actions/download-artifact@v4
         with:
-          name: npm-package
+          name: npm-packages
 
-      - name: Publish verified tarball to npm via OIDC
-        run: npm publish ./pi-vctx-*.tgz --access public --provenance --ignore-scripts
+      - name: Publish verified tarballs to npm via OIDC
+        run: node scripts/publish.mjs
