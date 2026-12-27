@@ -26,6 +26,18 @@ a:hover { color: var(--ink); }
 .desk { display: grid; grid-template-columns: 1.2fr 1fr; align-items: center; gap: 7%; padding-block: clamp(44px, 6vw, 84px) 44px; }
 #install { min-width: 0; }
 h1 img { display: block; width: 188px; height: auto; }
+.masthead, .watch, #film form { display: flex; align-items: center; }
+.masthead { flex-wrap: wrap; gap: 8px 24px; }
+.watch { gap: 9px; min-height: 42px; padding-inline: 12px; border: 1px solid var(--ink); color: var(--ink); font-size: 13px; font-weight: bold; text-decoration: none; }
+.watch span { padding-left: 10px; border-left: 1px dashed currentColor; font-weight: normal; }
+.watch:is(:hover, :focus-visible) { background: var(--signal); }
+#film { width: min(92vw, max(248px, 100dvh - 88px), 720px); padding: 0; border: 0; color: var(--ink); background: var(--paper); }
+#film::backdrop { background: rgb(8 27 48 / 85%); }
+#film form { gap: 12px; padding: 6px 10px; font-size: 13px; flex-wrap: wrap; }
+#film h2 { margin-right: auto; font-size: 15px; }
+#film button { padding: 10px 6px; font-weight: bold; outline-offset: 0; }
+#film button:hover { background: var(--signal); }
+#film video { display: block; width: 100%; max-height: calc(100dvh - 88px); aspect-ratio: 1; background: var(--ink); }
 .intro { margin: 24px 0; max-width: 53ch; font-size: 16px; }
 fieldset, nav, footer, .command, summary, .tape-heading, .key, .key li { display: flex; align-items: center; }
 fieldset { padding: 0; border: 0; margin: 0 0 8px; gap: 6px; flex-wrap: wrap; }
@@ -175,7 +187,10 @@ footer a:first-child { margin-right: auto; }
 @media (max-width: 760px) {
   main, footer { width: min(90%, 580px); }
   .desk { grid-template-columns: minmax(0, 1fr); gap: 24px; padding-block: 32px; }
-  h1 img { width: 146px; }
+  h1 img { width: min(39vw, 146px); }
+  .masthead { justify-content: space-between; column-gap: 8px; }
+  .watch { gap: 6px; padding-inline: 8px; font-size: 12px; }
+  .watch span { padding-left: 7px; }
   .intro { font-size: 15px; margin-block: 20px; }
   #advance svg { width: min(95%, 330px); }
   .tape-panel { padding: 18px 6%; margin-inline: -3%; }
