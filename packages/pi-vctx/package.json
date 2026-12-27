@@ -1,6 +1,6 @@
 {
   "name": "pi-vctx",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Virtual memory for Pi and Oh My Pi, with a standalone TypeScript core.",
   "license": "MIT",
   "homepage": "https://vctx.nethangabrielb.dev/",

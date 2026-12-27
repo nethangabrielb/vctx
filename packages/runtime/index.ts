@@ -8,7 +8,7 @@ import {
   computeAdaptiveMinBatchTokens,
   DEFAULT_ENGINE_SETTINGS,
   detectGateMode,
-  estimateMessagesTokens,
+  estimateMessageTokens,
   estimateTextTokens,
   GenerationalEngine,
   providerPromptTokens,
@@ -177,13 +177,30 @@ function buildRuntimeInfo(
   };
 }
 
-function computeProjectedEquivChars(
-  messages: readonly VctxMessageLike[],
-  systemPrompt: string | string[],
+function estimatePromptTokens(
+  messages: readonly VctxMessageLike[], systemTokens: number, charsPerToken: number, useReportedOutput = false,
 ): number {
-  const nonSystem = messages.filter((msg) => msg.role !== "system");
-  const baseTokens = estimateMessagesTokens(nonSystem, 4) + systemPromptTokens(systemPrompt, 4);
-  return baseTokens * 4;
+  let total = systemTokens;
+  for (const message of messages) {
+    if (message.role === "system") continue;
+    // Match the capsule gate for history estimates, but calibrate text density from visible content only.
+    const output = useReportedOutput && message.role === "assistant"
+      ? (message as { usage?: { output?: number } }).usage?.output : undefined;
+    total += output || estimateMessageTokens(message, charsPerToken);
+  }
+  return total;
+}
+
+function lastPiCompaction(ctx: ExtensionContext) {
+  const branch = ctx.sessionManager.getBranch();
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i]!;
+    if (entry.type !== "compaction") continue;
+    const details = entry.details;
+    const source = entry.fromHook && details && typeof details === "object" && "compactor" in details && details.compactor === "pi-tuck"
+      ? "pi-tuck" : entry.fromHook ? "Extension" : "Pi";
+    return { source, tokensBefore: entry.tokensBefore };
+  }
 }
 
 export function formatFlushReason(reason: GateDecisionReason): string {
@@ -230,23 +247,6 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime) {
       ? new VirtualContextEngine(config)
       : new GenerationalEngine(config, omp?.describeCall);
 
-  const ensureEngine = (ctx: ExtensionContext): ContextEngine => {
-    const sessionId = ctx.sessionManager.getSessionId() || "default";
-    if (!engine || engine.config.sessionId !== sessionId) {
-      const config = buildConfig(sessionId, resolveStorageRoot(sessionId, ctx.cwd, omp?.storageRoot));
-      engine = createEngine(config);
-      checkpointLog = new CheckpointLog();
-      meter = new ProviderUsageMeter({
-        metricsPath: engine.store.metricsPath,
-        safeRoot: engine.store.storageRoot,
-      });
-      pendingFlushForMeter = false;
-      observedCharsPerToken = 4;
-      lastProjectedEquivChars = 0;
-    }
-    return engine;
-  };
-
   const saveCheckpoint = (checkpoint: AnyCheckpoint | undefined): void => {
     if (!checkpoint) return;
     if (checkpoint.version === 2) {
@@ -257,13 +257,30 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime) {
     checkpointLog.save(checkpoint, (entry) => pi.appendEntry(CHECKPOINT_ENTRY_TYPE, entry));
   };
 
-  const updateStatusBar = (ctx: ExtensionContext): void => {
-    if (!ctx.hasUI || !engine || !meter) return;
-    const mode = detectGateMode(modelInfo(ctx.model), engine.config.mode);
-    ctx.ui.setStatus(STATUS_KEY, statusLine(engine.getStats(), meter.getStats(), mode, process.stdout.columns));
+  const canReadRef = (): boolean => {
+    if (omp) return true; // OMP registers read_ref as an essential tool.
+    const tools = pi.getActiveTools?.();
+    return Array.isArray(tools) && tools.includes("read_ref");
   };
 
-  const rehydrateFromSession = (ctx: ExtensionContext, pruneOldSessions = false): void => {
+  let displayedReadRef: boolean | undefined;
+  const updateStatusBar = (ctx: ExtensionContext, readable = canReadRef()): void => {
+    if (!ctx.hasUI || !engine || !meter) return;
+    displayedReadRef = readable;
+    const mode = detectGateMode(modelInfo(ctx.model), engine.config.mode);
+    ctx.ui.setStatus(STATUS_KEY, readable
+      ? statusLine(engine.getStats(), meter.getStats(), mode, process.stdout.columns)
+      : "◇ VCTX · Paused: read_ref inactive");
+  };
+
+  // Pi can change its tool loadout without restarting the session. Never override it.
+  const checkReadRef = (ctx: ExtensionContext): boolean => {
+    const readable = canReadRef();
+    if (ctx.hasUI && readable !== displayedReadRef) updateStatusBar(ctx, readable);
+    return readable;
+  };
+
+  const rehydrateFromSession = (ctx: ExtensionContext, pruneOldSessions = false): ContextEngine => {
     const sessionId = ctx.sessionManager.getSessionId() || "default";
     const config = buildConfig(sessionId, resolveStorageRoot(sessionId, ctx.cwd, omp?.storageRoot));
     if (pruneOldSessions) {
@@ -312,6 +329,29 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime) {
       }
     }
     updateStatusBar(ctx);
+    return engine;
+  };
+
+  const ensureEngine = (ctx: ExtensionContext): ContextEngine => {
+    const sessionId = ctx.sessionManager.getSessionId() || "default";
+    return engine?.config.sessionId === sessionId ? engine : rehydrateFromSession(ctx);
+  };
+
+  // Preview the *current branch* with the real gate. No refs, checkpoints or usage samples.
+  const inspectPi = (ctx: ExtensionContext, active: ContextEngine, runtime: RuntimeContextInfo) => {
+    const messages = sessionMessages(ctx);
+    const preview = active.projectMessages(messages, { ...runtime, allowFlush: false });
+    const historyTokens = preview.didModify
+      ? estimatePromptTokens(messages, runtime.systemPromptTokens ?? 0, observedCharsPerToken, active instanceof GenerationalEngine)
+      : preview.gateDecision.totalTokens;
+    return {
+      readRefActive: checkReadRef(ctx),
+      gate: preview.gateDecision,
+      historyTokens,
+      usage: ctx.getContextUsage?.()?.tokens,
+      intercept: parseEnvBoolean("VCTX_INTERCEPT_COMPACT", true),
+      lastCut: lastPiCompaction(ctx),
+    };
   };
 
   pi.on("session_start", (_event, ctx) => {
@@ -345,23 +385,13 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime) {
     }
   });
 
-  const canReadRef = (): boolean => {
-    if (omp) return true;
-    if (typeof pi.getActiveTools !== "function") return true;
-    const activeTools = pi.getActiveTools();
-    if (!Array.isArray(activeTools) || !activeTools.every((t) => typeof t === "string")) {
-      return true;
-    }
-    return activeTools.includes("read_ref");
-  };
-
   const project = <T extends VctxMessageLike>(event: { messages: T[] }, ctx: ExtensionContext) => {
-    const readRefActive = canReadRef();
-    if (!readRefActive && (!engine || engine.getStats().flushCount === 0)) {
+    const active = ensureEngine(ctx);
+    const readRefActive = checkReadRef(ctx);
+    if (!readRefActive && active.getStats().flushCount === 0) {
       lastProjectedEquivChars = 0;
       return undefined;
     }
-    const active = ensureEngine(ctx);
     const projected = active.projectMessages(event.messages, {
       ...runtimeFor(ctx),
       allowFlush: readRefActive,
@@ -369,10 +399,9 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime) {
 
     // Calibrate charsPerToken from the exact message+system estimator used by the gate,
     // never from JSON-serialized provider wire payloads.
-    lastProjectedEquivChars = computeProjectedEquivChars(
-      projected.messages,
-      ctx.getSystemPrompt(),
-    );
+    lastProjectedEquivChars = estimatePromptTokens(
+      projected.messages, systemPromptTokens(ctx.getSystemPrompt(), 4), 4,
+    ) * 4;
 
     if (projected.didFlush && projected.checkpoint) {
       pendingFlushForMeter = true;
@@ -429,40 +458,32 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime) {
     if (!parseEnvBoolean("VCTX_INTERCEPT_COMPACT", true)) {
       return undefined;
     }
-    // Manual compaction and recovery retries must remain native on both hosts.
-    if (omp ? !omp.thresholdCompaction : event.reason === "manual" || event.willRetry) {
+    // Never block manual requests, overflow recovery, or a host without retrieval.
+    if (omp ? !omp.thresholdCompaction : event.reason !== "threshold" || event.willRetry) {
       return undefined;
     }
-
-    const readRefActive = canReadRef();
-    if (!readRefActive && (!engine || engine.getStats().flushCount === 0)) {
-      return undefined;
-    }
-
     const active = ensureEngine(ctx);
+    if (!checkReadRef(ctx)) return undefined;
     const runtimeInfo = runtimeFor(ctx);
     const messages = sessionMessages(ctx);
+
+    // A previous batch can outlive its turns after native or extension compaction.
+    // Only a projection still applied to this branch can justify cancelling without a new fold.
+    if (active.getStats().flushCount > 0) {
+      const current = active.projectMessages(messages, { ...runtimeInfo, allowFlush: false });
+      if (current.didModify && current.gateDecision.totalTokens < runtimeInfo.contextWindow * 0.92) {
+        return { cancel: true };
+      }
+    }
+
     const estimate = active.canEmergencyFold(messages, runtimeInfo);
-
-    // Case A: Existing foldedMap already keeps projected context safely below the ceiling.
-    // Cancel Pi's redundant compaction with ZERO new folds (100% prefix cache preservation).
-    if (
-      active.getStats().foldedCount > 0 &&
-      estimate.projectedTokensBefore < runtimeInfo.contextWindow * 0.92
-    ) {
-      return { cancel: true };
-    }
-
-    if (!readRefActive) {
-      return undefined;
-    }
 
     // Case C: Not enough eligible cold tokens for a meaningful batch -> fall back to Pi compaction
     // instead of thrashing 1 file per turn.
     if (!estimate.canFold) {
       if (ctx.hasUI) {
         ctx.ui.notify(
-          `VCTX can free only ~${Math.round(estimate.reclaimableTokens).toLocaleString()} tokens, so built-in compaction is running instead.`,
+          `VCTX can free ~${Math.round(estimate.reclaimableTokens).toLocaleString()} tokens; leaving compaction to the host.`,
           "info",
         );
       }
@@ -567,6 +588,7 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime) {
             writeRatio: runtime.cacheWriteMultiplier ?? 1,
             priceSource: deriveModelCachePricing(ctx.model?.cost).source,
             legacy,
+            pi: omp ? undefined : inspectPi(ctx, active, runtime),
           }, process.stdout.columns, theme && ((color, text) => theme.fg(color, text)));
           ctx.ui.notify(message, "info");
           return;
@@ -576,8 +598,8 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime) {
           return;
         }
         case "flush": {
-          if (!canReadRef()) {
-            ctx.ui.notify("◇ VCTX · read_ref is not active; skipped flush", "info");
+          if (!checkReadRef(ctx)) {
+            ctx.ui.notify("◇ VCTX · read_ref is not active; include it in Pi's tool list before folding.", "warning");
             return;
           }
           const messages = sessionMessages(ctx);

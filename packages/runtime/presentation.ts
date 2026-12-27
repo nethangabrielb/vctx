@@ -1,4 +1,4 @@
-import type { EngineStats, MeterStats, ResolvedGateMode } from "../core/types.ts";
+import type { EngineStats, GateDecision, MeterStats, ResolvedGateMode } from "../core/types.ts";
 
 export interface StatusDetails {
   stats: EngineStats;
@@ -10,6 +10,14 @@ export interface StatusDetails {
   writeRatio: number;
   priceSource: string;
   legacy?: boolean;
+  pi?: {
+    readRefActive: boolean;
+    gate: GateDecision;
+    historyTokens: number;
+    usage?: number | null;
+    intercept: boolean;
+    lastCut?: { source: string; tokensBefore: number };
+  };
 }
 
 const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
@@ -43,6 +51,17 @@ export function foldNotice(count: number, saved: number): string {
 type Paint = (color: "accent" | "muted" | "success", text: string) => string;
 const plain: Paint = (_color, text) => text;
 
+function foldStatus(gate: GateDecision): string {
+  if (gate.shouldFlush) return "Eligible on next request";
+  switch (gate.reason) {
+    case "no_candidates": return "No eligible older turns";
+    case "below_min_batch": return "Below minimum batch";
+    case "below_high_water": return "Below local high-water mark";
+    case "not_profitable": return "Waiting for cache break-even";
+    default: return "Waiting";
+  }
+}
+
 export function statusDetails(details: StatusDetails, columns = 120, paint: Paint = plain): string {
   const { stats, meter, mode, window, minBatch, legacy } = details;
   const lines = [paint("accent", "◇ VCTX") + paint("muted", mode === "api" ? "  ·  API" : "  ·  Local")];
@@ -52,10 +71,24 @@ export function statusDetails(details: StatusDetails, columns = 120, paint: Pain
       (extra ? separator + extra : ""));
   };
 
+  const pi = details.pi;
+  if (pi && !pi.readRefActive) {
+    row("Paused", "read_ref is not active");
+    row("Resume", "Include read_ref in Pi's tool list");
+  } else if (pi) {
+    const batch = pi.gate.coldTokensB;
+    row("Folding", foldStatus(pi.gate), batch > 0 ? `~${tokens(batch)} eligible` : undefined);
+  }
+  if (pi) {
+    row("History", `~${tokens(pi.historyTokens)} tokens`, `~${tokens(pi.gate.totalTokens)} after VCTX`);
+    if (pi.usage != null) row("Pi usage", pi.usage.toLocaleString() + " tokens");
+    row("Intercept", pi.intercept ? "Pi thresholds only" : "Off");
+    if (pi.lastCut) row("Last cut", pi.lastCut.source, pi.lastCut.tokensBefore.toLocaleString() + " tokens before");
+  }
   if (stats.flushCount) {
     row("Saved", `~${stats.tokensSavedTotal.toLocaleString()} tokens`,
       `${stats.flushCount} ${stats.flushCount === 1 ? "batch" : "batches"}`, true);
-  } else {
+  } else if (!pi) {
     row("Ready", "No outputs folded yet");
   }
   if (stats.flushCount || stats.refsCount || stats.faultCount || stats.pinnedCount) {

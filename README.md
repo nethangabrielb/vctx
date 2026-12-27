@@ -84,7 +84,11 @@ VCTX works without configuration. See [OpenCode setup](#installing-in-opencode) 
 
 In `auto` mode, local providers (`llama.cpp`, `ollama`, `vllm`, `sglang`, `lmstudio`, `basalt`, `localhost`, `127.0.0.1`, and zero-cost LAN/Tailscale endpoints such as `192.168.x.x`, `10.x.x.x`, `100.64.0.0/10`, `*.ts.net`) use the local fixed-KV high-water gate; hosted APIs (including paid corporate gateways on private IPs) use the break-even cache gate.
 
-> **Extension load order (`session_before_compact`):** Pi skips the remaining `session_before_compact` handlers when an extension returns `{ cancel: true }`. Load `pi-vctx` **before** extensions that run tasks ahead of compaction (such as `memory-flush`) to avoid redundant handoffs when VCTX cancels compaction. Alternatively, set `VCTX_INTERCEPT_COMPACT=0` to let the other extension control compaction.
+> **Compaction in Pi:** VCTX shortens model requests, not Pi's stored history. Loading `pi-vctx` before an extension such as `memory-flush` lets VCTX cancel a redundant threshold compaction before later `session_before_compact` handlers run. Set `VCTX_INTERCEPT_COMPACT=0` to disable that veto. Manual compaction and overflow recovery always pass through.
+>
+> **With pi-tuck:** Tuck can compact independently at a request boundary using the retained history. Neither load order nor the interception setting makes Tuck use VCTX's estimate. A low “Compacted from” count alone does not identify the trigger. Compare `/vctx status` and `/tuck`. To isolate the behavior, resume a copy with Tuck disabled.
+
+**Resuming a Pi session:** No previous VCTX checkpoint is required. Run `/vctx status` to inspect the current branch. If folding is paused, ensure `read_ref` is enabled in Pi's active tools. With a `--tools` allowlist, add `read_ref` to that list before resuming. VCTX never enables a restricted tool itself. Existing capsules stay in place; new folds resume on the next eligible request. A full window alone does not guarantee eligible older turns.
 
 ---
 
@@ -96,7 +100,7 @@ In `auto` mode, local providers (`llama.cpp`, `ollama`, `vllm`, `sglang`, `lmstu
 
 ### Command `/vctx`
 
-- `/vctx` or `/vctx status`: show gate mode, effective window, `minBatch`, active pricing (`c`, `w`), provider cache hit rate, flush/fault counts, folded refs and legacy pins.
+- `/vctx` or `/vctx status`: show mode, effective window, batch size, pricing, provider cache reuse, archive counts and legacy pins. On Pi, the read-only preview shows why folding is waiting, estimated history size before and after VCTX, Pi's reported usage when available, and the last compaction on the active branch. The estimates exclude later extensions' edits and are not billed token counts.
 - `/vctx manifest`: show the L2 event ledger.
 - `/vctx flush`: archive eligible closed turns immediately, keeping recent turns intact.
 - Pi and OMP, legacy engine only: `/vctx pins` lists pinned keys; `/vctx unpin <artifactKey>` releases one.

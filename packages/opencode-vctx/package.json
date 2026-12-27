@@ -1,6 +1,6 @@
 {
   "name": "opencode-vctx",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Virtual memory for OpenCode, with a live prompt indicator, local archives and on-demand retrieval.",
   "license": "MIT",
   "homepage": "https://vctx.nethangabrielb.dev/",
