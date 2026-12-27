@@ -19,7 +19,13 @@
     <div id="demo">
       <div class="desk">
         <section id="install" aria-labelledby="headline">
-          <h1 id="headline"><img src="memory.svg" width="556" height="148" alt="VCTX"></h1>
+          <div class="masthead">
+            <h1 id="headline"><img src="memory.svg" width="556" height="148" alt="VCTX"></h1>
+            <a class="watch" href="launch/vctx.mp4" aria-label="Watch demo, 36 seconds">
+              <svg width="12" height="14" viewBox="0 0 12 14" aria-hidden="true"><path fill="currentColor" d="M1 1v12l10-6z"/></svg>
+              Watch demo <span>0:36</span>
+            </a>
+          </div>
           <p class="intro">Virtual context for Pi, Oh My Pi and OpenCode. VCTX archives older turns on disk. The agent can fetch the exact output with <a href="#commands"><code>read_ref</code></a>.</p>
           <fieldset>
             <legend>Install for</legend>
@@ -227,6 +233,14 @@ Expected 200, received 400</pre>
       </div>
     </section>
   </main>
+  <dialog id="film" aria-labelledby="film-title">
+    <form method="dialog">
+      <h2 id="film-title">VCTX demo</h2>
+      <a href="launch/vctx.mp4" aria-label="Open MP4 directly">MP4 ↗</a>
+      <button autofocus>Close ×</button>
+    </form>
+    <video controls playsinline aria-labelledby="film-title"></video>
+  </dialog>
   <footer>
     <a href="#install">↑ Install</a>
     <a href="https://github.com/nethangabrielb/vctx/issues">Report an issue ↗</a>

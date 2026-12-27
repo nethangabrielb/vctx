@@ -4,6 +4,15 @@
 
 VCTX archives older turns locally without an extra model call. Retrieve the original output with `read_ref`. Available for [Pi](#installing-in-pi), [Oh My Pi](#installing-in-omp), [OpenCode](#installing-in-opencode), and TypeScript through `pi-vctx/core`.
 
+<details>
+<summary><strong>Watch the demo (0:36)</strong> — Archive a test log and retrieve the exact failure with <code>read_ref</code>.</summary>
+
+https://github.com/user-attachments/assets/55af796b-8fd0-4a21-8b6e-f0334c18fde3
+
+[Open the MP4 directly](https://vctx.nethangabrielb.dev/launch/vctx.mp4)
+
+</details>
+
 **Upgrading?** Pi and OMP use capsules automatically on the next plugin load, including resumed sessions. No switch or new session is required. Old tool-result checkpoints no longer control projection; existing archived files remain readable by ID. The first projection can change the cached prefix.
 
 - **Append-only capsules:** VCTX replaces closed assistant turns and their tool results together, without a summarization call. User messages stay intact. Each capsule travels as a `read_ref` tool result, not a user instruction. Later flushes leave earlier capsules alone.

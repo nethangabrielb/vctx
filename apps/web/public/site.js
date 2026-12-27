@@ -63,6 +63,36 @@ advance.addEventListener('click', () => {
   field('action').textContent = step.action;
 });
 
+const film = /** @type {HTMLDialogElement} */ (document.getElementById('film'));
+if (typeof film?.showModal === 'function') {
+  const watch = /** @type {HTMLAnchorElement} */ (document.querySelector('.watch'));
+  const video = /** @type {HTMLVideoElement} */ (film.querySelector('video'));
+  watch.setAttribute('aria-haspopup', 'dialog');
+  watch.addEventListener('click', async event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    film.showModal();
+    if (!video.src) {
+      video.poster = 'launch/cover.png';
+      video.src = watch.href;
+    }
+    try {
+      await video.play();
+    } catch (error) {
+      // Playback can be blocked or interrupted by closing the dialog. Keep native controls available.
+      if (error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'AbortError')) return;
+      if (!video.error) throw error;
+    }
+  });
+  film.addEventListener('click', event => {
+    if (event.target === film) film.close();
+  });
+  film.addEventListener('close', () => {
+    video.pause();
+    video.currentTime = 0;
+  });
+}
+
 if (navigator.clipboard?.writeText) {
   for (const block of document.querySelectorAll('.command')) {
     const code = /** @type {HTMLElement} */ (block.querySelector('code'));
