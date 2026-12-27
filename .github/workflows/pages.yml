@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - apps/web/public/**
+      - apps/launch/vctx.mp4
+      - apps/launch/cover.png
       - .github/workflows/pages.yml
   workflow_dispatch:
 
@@ -28,6 +30,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Include launch previews
+        run: |
+          mkdir -p apps/web/public/launch
+          cp apps/launch/vctx.mp4 apps/launch/cover.png apps/web/public/launch/
       - uses: actions/upload-pages-artifact@v5
         with:
           path: apps/web/public
