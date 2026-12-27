@@ -4,11 +4,10 @@ dist/
 .claude/
 .brant/
 *.tgz
-/packages/pi-vctx/README.md
 /packages/pi-vctx/LICENSE
-/packages/opencode-vctx/README.md
 /packages/opencode-vctx/LICENSE
 /package-lock.json
 bench/results/
 *.tsbuildinfo
 .DS_Store
+/ROADMAP.local.md

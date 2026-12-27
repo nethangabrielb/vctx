@@ -1,6 +1,6 @@
 {
   "name": "vctx",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "private": true,
   "license": "MIT",
   "repository": {
@@ -33,7 +33,7 @@
     "bench:omp": "node bench/omp-replay.ts",
     "check:web": "tsc --allowJs --checkJs --noEmit --strict --target es2022 --lib es2022,dom,dom.iterable --skipLibCheck apps/web/public/site.js",
     "check:release": "node scripts/marketplace.mjs --check",
-    "pack:hosts": "npm run build && cp README.md LICENSE packages/pi-vctx/ && cp README.md LICENSE packages/opencode-vctx/ && npm pack ./packages/pi-vctx ./packages/opencode-vctx --ignore-scripts",
+    "pack:hosts": "npm run build && cp LICENSE packages/pi-vctx/ && cp LICENSE packages/opencode-vctx/ && npm pack ./packages/pi-vctx ./packages/opencode-vctx --ignore-scripts && node scripts/check-packages.mjs",
     "marketplace:promote": "node scripts/marketplace.mjs --promote"
   },
   "engines": {

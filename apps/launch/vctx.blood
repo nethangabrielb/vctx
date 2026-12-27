@@ -1,0 +1,546 @@
+/// VCTX / obs_042. Site example first, followed by the 29-session OMP benchmark.
+/// Bloodshot v0.1.1: copy to src/examples/flagship/vctx.blood, then run from its root:
+/// ./scripts/bloodshot render vctx target/vctx.mp4 --backend ffmpeg --size 1080x1080 --fps 30
+namespace bloodshot.vctx
+
+priv const INK: ui.Color = ui.Color.from_rgb(0x081b30u32, 1.0)
+priv const PAPER: ui.Color = ui.Color.from_rgb(0xf5f9fcu32, 1.0)
+priv const BLUE: ui.Color = ui.Color.from_rgb(0x074fbau32, 1.0)
+priv const CYAN: ui.Color = ui.Color.from_rgb(0x49dfe9u32, 1.0)
+priv const RULE: ui.Color = ui.Color.from_rgb(0x9ab2cau32, 1.0)
+priv const DISPLAY: u8 = 16u8
+priv const MONO: u8 = 17u8
+priv const BOLD: u8 = 18u8
+
+priv fn phase(t: u64, at: u64, dur: u64) -> f32 { bloodshot.ramp(t, bloodshot.ms(at), bloodshot.ms(dur)) }
+priv fn snap(p: f32) -> f32 {
+    let tail = 1.0 - p
+    1.0 - tail * tail * tail * tail
+}
+
+priv fn slab(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, h: f32, c: ui.Color) {
+    let _ = bloodshot.draw_panel_spec(mut v, key, ui.Rect.new(x, y, w, h), bloodshot.PanelSpec { fill: c })
+}
+
+priv fn type_at(mut v: ui.View<bloodshot.PreviewMsg>, mut st: bloodshot.Stage, key: str, s: str,
+    x: f32, y: f32, size: f32, face: bloodshot.FaceTable, c: ui.Color) {
+    face.draw_text(mut v, mut st, key, s, x, y, size, c, 0.0, 0)
+}
+
+priv fn holes(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, n: u64, gap: f32, d: f32, c: ui.Color) {
+    for i in 0..n {
+        let r = ui.Rect.new(x + i.to_f32() * gap, y, d, d)
+        let _ = bloodshot.draw_panel_spec(mut v, "${key}_$i", r, bloodshot.PanelSpec { radius: d * 0.5, fill: c })
+    }
+}
+
+priv fn bars(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, h: f32, c: ui.Color) {
+    for i in 0..27 {
+        let w = 1.5 + ((i * 7 + i * i) % 5).to_f32()
+        slab(mut v, "${key}_$i", x + i.to_f32() * 8.0, y, w, h, c)
+    }
+}
+
+// The wordmark from memory.svg. The C is four pairs of cubic arcs; interpolate
+// the two edges together so the counter stays open at every reveal scale.
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+priv fn cubic(a: ui.canvas.Pt, b: ui.canvas.Pt, c: ui.canvas.Pt, d: ui.canvas.Pt, t: f32) -> ui.canvas.Pt {
+    let k = 1.0 - t
+    pt(k*k*k*a.x + 3.0*k*t*(k*b.x + t*c.x) + t*t*t*d.x, k*k*k*a.y + 3.0*k*t*(k*b.y + t*c.y) + t*t*t*d.y)
+}
+
+@derive(Copy)
+pub struct Print { x: f32, y: f32, scale: f32, ink: ui.Color }
+priv fn Print.map(p: Print, a: ui.canvas.Pt) -> ui.canvas.Pt { pt(p.x + p.scale*a.x, p.y + p.scale*a.y) }
+priv fn Print.quad(p: Print, mut st: bloodshot.Stage, a: ui.canvas.Pt, b: ui.canvas.Pt, c: ui.canvas.Pt, d: ui.canvas.Pt) {
+    let q: [ui.canvas.Pt; 4] = [p.map(a), p.map(b), p.map(c), p.map(d)]
+    st.fill_polygon(q, p.ink, 1.0)
+}
+priv fn Print.arc(p: Print, mut st: bloodshot.Stage, inner: [ui.canvas.Pt], outer: [ui.canvas.Pt]) {
+    let a = outer[0]
+    let b = inner[0]
+    for i in 1..13 {
+        let u = i.to_f32() / 12.0
+        let c = cubic(inner[0], inner[1], inner[2], inner[3], u)
+        let d = cubic(outer[0], outer[1], outer[2], outer[3], u)
+        p.quad(mut st, a, b, c, d)
+        a = d
+        b = c
+    }
+}
+priv fn Print.mark(p: Print, mut st: bloodshot.Stage) {
+    p.quad(mut st, pt(0.0,4.0), pt(47.0,4.0), pt(74.0,101.0), pt(41.0,144.0))
+    p.quad(mut st, pt(41.0,144.0), pt(74.0,101.0), pt(75.0,101.0), pt(63.0,144.0))
+    for i in 0..3 {
+        let off = 18.0 * i.to_f32()
+        let l: f32 = if i == 0 { 101.0 } else { 102.0 + off }
+        p.quad(mut st, pt(l,4.0), pt(114.0+off,4.0), pt(75.0+off,144.0), pt(l-39.0,144.0))
+    }
+}
+priv fn Print.rest(p: Print, mut st: bloodshot.Stage) {
+    let c = Print { x: p.x + 7.0 * p.scale, ..p }
+    c.arc(mut st, [pt(225.0,61.0),pt(224.0,45.0),pt(219.0,37.0),pt(205.0,37.0)],
+        [pt(272.0,61.0),pt(271.0,24.0),pt(248.0,1.0),pt(205.0,1.0)])
+    c.arc(mut st, [pt(205.0,37.0),pt(188.0,37.0),pt(182.0,49.0),pt(182.0,74.0)],
+        [pt(205.0,1.0),pt(162.0,1.0),pt(136.0,29.0),pt(136.0,74.0)])
+    c.arc(mut st, [pt(182.0,74.0),pt(182.0,99.0),pt(188.0,111.0),pt(205.0,111.0)],
+        [pt(136.0,74.0),pt(136.0,120.0),pt(161.0,147.0),pt(204.0,147.0)])
+    c.arc(mut st, [pt(205.0,111.0),pt(219.0,111.0),pt(225.0,103.0),pt(226.0,86.0)],
+        [pt(204.0,147.0),pt(247.0,147.0),pt(271.0,126.0),pt(273.0,86.0)])
+    let r = Print { x: p.x + 22.0 * p.scale, ..p }
+    r.quad(mut st, pt(263.0,4.0),pt(388.0,4.0),pt(407.0,42.0),pt(263.0,42.0))
+    r.quad(mut st, pt(304.0,41.9),pt(352.0,41.9),pt(352.0,144.0),pt(304.0,144.0))
+    r.quad(mut st, pt(395.0,4.0),pt(448.0,4.0),pt(481.0,72.0),pt(433.0,72.0))
+    r.quad(mut st, pt(483.0,4.0),pt(533.0,4.0),pt(494.0,72.0),pt(448.0,72.0))
+    r.quad(mut st, pt(433.0,71.9),pt(480.0,71.9),pt(442.0,144.0),pt(391.0,144.0))
+    r.quad(mut st, pt(446.0,71.9),pt(494.0,71.9),pt(534.0,144.0),pt(481.0,144.0))
+}
+
+priv fn Session.header(r: Session, mut v: ui.View<bloodshot.PreviewMsg>, mut st: bloodshot.Stage, caption: str, c: ui.Color) {
+    let logo = Print { x: 64.0, y: 55.0, scale: 0.34, ink: c }
+    logo.mark(mut st)
+    logo.rest(mut st)
+    type_at(mut v, mut st, "chapter", caption, 1016.0 - r.mono.advance(caption, 32.0), 57.0, 32.0, r.mono, c)
+}
+
+// A single plate, revealed twice. Nothing retypes or paraphrases the returned lines.
+priv fn Session.receipt(r: Session, mut v: ui.View<bloodshot.PreviewMsg>, mut st: bloodshot.Stage, t: u64, restored: bool) {
+    let at: u64 = if restored { 11100 } else { 0 }
+    let seat = snap(phase(t, at, 460))
+    let impact = 1.0 - snap(phase(t, at, 260))
+    let drift = phase(t, at, 2500)
+    let tilt: f32 = if restored { 0.0 } else { -3.0 + 0.85*drift - 1.2*impact }
+    let rise: f32 = if restored { 144.0*(1.0-seat) } else { -16.0*impact }
+    let zoom: f32 = if restored { 0.94 + seat*0.06 } else { 1.0 + 0.04*impact + 0.022*drift }
+    st.layer_begin(v, bloodshot.gpu.LayerTransform.about(540.0,535.0).moved(0.0,rise).rotated(tilt).scaled(zoom))
+    slab(mut v, "shadow", 88.0, 189.0, 926.0, 719.0, INK)
+    slab(mut v, "ticket", 77.0, 175.0, 926.0, 719.0, PAPER)
+    holes(mut v, "top", 107.0, 196.0, 26, 34.0, 16.0, BLUE)
+    holes(mut v, "base", 107.0, 858.0, 26, 34.0, 16.0, BLUE)
+    type_at(mut v, mut st, "task", "npm test", 130.0, 246.0, 43.0, r.bold, BLUE)
+    bars(mut v, "code", 741.0, 250.0, 50.0, INK)
+    slab(mut v, "hr", 130.0, 330.0, 820.0, 3.0, INK)
+    type_at(mut v, mut st, "fail", "FAIL", 122.0, 319.0, 273.0, r.display, INK)
+    let x = 659.0
+    type_at(mut v, mut st, "line", ":42", x, 364.0, 230.0, r.display, BLUE)
+    type_at(mut v, mut st, "file", "parser.test.ts:42", 130.0, 652.0, 52.0, r.bold, INK)
+    let sweep = snap(phase(t, at + 280, 420))
+    slab(mut v, "highlight", 119.0, 745.0, 838.0*sweep, 77.0, CYAN.with_alpha(sweep))
+    type_at(mut v, mut st, "exact", "Expected 200, received 400", 131.0, 755.0, 51.0, r.mono, INK)
+    st.layer_end(v)
+}
+
+priv fn Session.opening(r: Session, mut v: ui.View<bloodshot.PreviewMsg>, mut st: bloodshot.Stage, t: u64) {
+    r.header(mut v, mut st, "EXAMPLE  /  TOOL OUTPUT", PAPER)
+    let travel = bloodshot.secs(t) * 18.0
+    for i in 0..16 {
+        slab(mut v, "feed$i", 0.0, 131.0 + 49.0*i.to_f32() + travel, 1080.0, 2.0, PAPER.with_alpha(0.10))
+    }
+    for i in 0..4 {
+        let f = i.to_f32()
+        let y = 924.0 - f*19.0 - 8.0*phase(t, 800+i*180, 800)
+        let x = 84.0 + 28.0*f
+        slab(mut v, "strip$i", x, y, 882.0, 15.0, if i == 1 { CYAN } else { PAPER })
+    }
+    r.receipt(mut v, mut st, t, false)
+}
+
+// The bar is in prompt order: older turns (then the capsule), current work.
+priv fn tape(mut v: ui.View<bloodshot.PreviewMsg>, key: str, y: f32, h: f32, old: u64) {
+    for i in 0..100 {
+        let c = if i < old { CYAN } else if i < old + 40 { PAPER } else { RULE.with_alpha(0.28) }
+        let tick = if (i+1) % 10 == 0 { 10.0 } else { 0.0 }
+        slab(mut v, "${key}_$i", 64.0 + 9.54*i.to_f32(), y, 7.0, h + tick, c)
+    }
+}
+
+priv fn Session.fold(r: Session, mut v: ui.View<bloodshot.PreviewMsg>, mut st: bloodshot.Stage, t: u64) {
+    r.header(mut v, mut st, "MODEL PROMPT", PAPER)
+    let enter = snap(phase(t, 2400, 490))
+    let wind = phase(t, 4520, 720)
+    let folded = wind*wind*wind
+    let release = snap(phase(t, 5240, 610))
+    let n = 52 - std.f32.floor(50.0*folded + 0.5).to_u64()
+    let total = n + 40
+    let counter = "${total}k"
+    type_at(mut v, mut st, "used", counter, 56.0, 110.0 + (1.0-enter)*58.0, 274.0, r.display, CYAN)
+    type_at(mut v, mut st, "limit", "/ 100k tokens", 1014.0-r.mono.advance("/ 100k tokens", 54.0), 347.0, 54.0, r.mono, PAPER)
+    tape(mut v, "tape", 477.0, 66.0, n)
+    if wind < 1.0 {
+        for i in 0..6 {
+            let f = i.to_f32()
+            let tension = snap(phase(t, 2410 + 72*i, 530))
+            let offset = (5.0-f)*(1.0-folded)
+            let y = 607.0 + f*41.0*(1.0-folded) + (1.0-tension)*60.0
+            let x = 64.0 + offset*17.0
+            let w = 952.0 - offset*34.0
+            let color = if i == 5 { CYAN } else { bloodshot.mix_color(BLUE, CYAN, f*0.13) }
+            slab(mut v, "edge$i", x, y-4.0, w, 187.0, INK)
+            slab(mut v, "page$i", x, y, w, 180.0, color)
+            holes(mut v, "holes$i", x+28.0, y+13.0, 16, (w-70.0)/15.0, 13.0, INK)
+            if i == 5 {
+                type_at(mut v, mut st, "old", "Older turns: 52k", x+38.0, y+58.0, 61.0, r.bold, INK)
+                bars(mut v, "older", x+691.0, y+63.0, 74.0, INK)
+            }
+        }
+    } else {
+        let bounce = 12.0 * (1.0-release)
+        let dy = 94.0 * (1.0-release)
+        slab(mut v, "cap", 64.0, 607.0+bounce, 952.0, 180.0, CYAN)
+        holes(mut v, "cap_holes", 92.0, 620.0+bounce, 16, 58.8, 13.0, INK)
+        type_at(mut v, mut st, "capsule", "2k capsule", 102.0, 662.0+bounce, 68.0, r.bold, INK)
+        type_at(mut v, mut st, "ref", "gen_001", 780.0, 683.0+bounce, 43.0, r.mono, INK)
+        type_at(mut v, mut st, "disk", "Original output on disk", 65.0, 829.0+dy, 49.0, r.mono, PAPER.with_alpha(release))
+        type_at(mut v, mut st, "obs", "obs_042  /  npm test", 65.0, 910.0+dy, 42.0, r.bold, CYAN.with_alpha(release))
+    }
+}
+
+priv fn Session.recall(r: Session, mut v: ui.View<bloodshot.PreviewMsg>, mut st: bloodshot.Stage, t: u64, cmd: str) {
+    r.header(mut v, mut st, "USER PROMPT", INK)
+    let first = snap(phase(t, 8000, 400))
+    let second = snap(phase(t, 8140, 480))
+    type_at(mut v, mut st, "ask_a", "Which test", 60.0+98.0*(1.0-first), 146.0, 202.0, r.display, INK)
+    type_at(mut v, mut st, "ask_b", "failed?", 60.0+145.0*(1.0-second), 373.0, 252.0, r.display, INK.with_alpha(second))
+    let dock = snap(phase(t, 8890, 400))
+    let y = 750.0 + 74.0 * (1.0-dock)
+    slab(mut v, "run", 64.0, y, 952.0*dock, 146.0, INK.with_alpha(dock))
+    if t >= bloodshot.ms(9170) {
+        let step = phase(t, 9170, 1000)
+        let s = bloodshot.typed_prefix(cmd, step)
+        let ink = phase(t, 9170, 150)
+        type_at(mut v, mut st, "cmd", s, 106.0, y+44.0, 50.0, r.mono, PAPER.with_alpha(ink))
+        let blink = 1.0 - 0.9*phase(t, 10170, 120) + 0.9*phase(t, 10420, 120)
+        slab(mut v, "caret", 118.0+r.mono.advance(s, 50.0), y+48.0, 22.0, 54.0, CYAN.with_alpha(ink*blink))
+    }
+    holes(mut v, "footer", 68.0, 976.0, 28, 34.5, 14.0, INK)
+}
+
+priv fn Session.returned(r: Session, mut v: ui.View<bloodshot.PreviewMsg>, mut st: bloodshot.Stage, t: u64) {
+    r.header(mut v, mut st, "obs_042  /  +1k tokens", PAPER)
+    let done = snap(phase(t, 11460, 370))
+    type_at(mut v, mut st, "result", "43k / 100k", 77.0, 953.0, 46.0, r.bold, PAPER.with_alpha(done))
+    type_at(mut v, mut st, "same", "Exact test output", 1003.0-r.mono.advance("Exact test output", 43.0), 955.0, 43.0, r.mono, PAPER.with_alpha(done))
+    r.receipt(mut v, mut st, t, true)
+}
+
+// Offline comparison, not savings from the example above. The two cost cases
+// refetch 4.3% and 28% of archived results. See bench/BENCHMARK.md, section 5.
+priv fn label(i: u64) -> str { if i == 0 { "Default OMP" } else if i == 1 { "Aggressive OMP" } else { "VCTX" } }
+
+priv fn right(mut v: ui.View<bloodshot.PreviewMsg>, mut st: bloodshot.Stage, key: str, s: str,
+    x: f32, y: f32, size: f32, face: bloodshot.FaceTable, c: ui.Color) {
+    type_at(mut v, mut st, key, s, x - face.advance(s, size), y, size, face, c)
+}
+
+// The same three rows stay registered as the tape changes units.
+priv fn Session.evidence(r: Session, mut v: ui.View<bloodshot.PreviewMsg>, mut st: bloodshot.Stage, t: u64, cuts: bool) {
+    let at: u64 = if cuts { 18500 } else { 14400 }
+    let ink = if cuts { PAPER } else { INK }
+    let signal = if cuts { CYAN } else { BLUE }
+    let muted = if cuts { RULE } else { BLUE }
+    let rail = if cuts { ui.Color.from_rgb(0x243f58u32,1.0) } else { ui.Color.from_rgb(0xc4d3e2u32,1.0) }
+    r.header(mut v, mut st, "OFFLINE COMPARISON", ink)
+    if cuts {
+        type_at(mut v, mut st, "cuts", "Native compactions", 60.0, 145.0, 114.0, r.display, ink)
+        type_at(mut v, mut st, "threshold", "Threshold / peak prompt in tokens", 65.0, 315.0, 43.0, r.mono, muted)
+    } else {
+        type_at(mut v, mut st, "sample", "29 real OMP sessions", 60.0, 145.0, 107.0, r.display, ink)
+        type_at(mut v, mut st, "requests", "3,247 requests", 66.0, 312.0, 48.0, r.bold, signal)
+        right(mut v, mut st, "unit", "Avg. prompt", 1016.0, 312.0, 48.0, r.mono, ink)
+    }
+    for i in 0..3 {
+        let y = 401.0 + 196.0*i.to_f32()
+        let tokens: u64 = if i == 0 { 95 } else if i == 1 { 60 } else { 47 }
+        let count: u64 = if i == 0 { 8 } else if i == 1 { 42 } else { 0 }
+        let cells: u64 = if cuts { 42 } else { 100 }
+        let n = if cuts { count } else { tokens }
+        let cell = 953.0 / cells.to_f32()
+        let tone = if i == 2 { signal } else { ink }
+        let slide = snap(phase(t, at + 100 + 180*i, 710))
+        let entered = snap(phase(t, at + 60 + 160*i, 370))
+        let metric = if cuts { "$count" } else { "${tokens}k" }
+        type_at(mut v, mut st, "name$i", label(i), 66.0, y+21.0, 51.0, r.bold, tone)
+        if cuts {
+            let context = if i == 0 { "231.5k / 231k" } else if i == 1 { "100k / 100k" } else { "231.5k / 122k" }
+            type_at(mut v, mut st, "context$i", context, 67.0, y+89.0, 39.0, r.mono, muted)
+        }
+        right(mut v, mut st, "metric$i", metric, 1009.0, y-18.0+23.0*(1.0-entered), 121.0, r.display, tone.with_alpha(entered))
+        for j in 0..cells {
+            let x = 65.0 + cell*j.to_f32()
+            let active = j.to_f32() < n.to_f32()*slide
+            let c = if active { tone } else { rail }
+            slab(mut v, "track${i}_$j", x, y+143.0, cell-2.8, 35.0, c)
+        }
+    }
+}
+
+priv fn Session.bill(r: Session, mut v: ui.View<bloodshot.PreviewMsg>, mut st: bloodshot.Stage, t: u64) {
+    r.header(mut v, mut st, "29 SESSIONS", PAPER)
+    let arrive = snap(phase(t, 22900, 430))
+    let stamp = snap(phase(t, 23800, 400))
+    let tail = snap(phase(t, 24030, 430))
+    let dy = (1.0-arrive)*66.0
+    st.layer_begin(v, bloodshot.gpu.LayerTransform.identity().moved(0.0,dy))
+    slab(mut v, "stub", 61.0, 159.0, 958.0, 776.0, PAPER)
+    holes(mut v, "punch", 79.0, 174.0, 27, 34.7, 18.0, BLUE)
+    type_at(mut v, mut st, "cost", "Estimated input cost", 99.0, 206.0, 97.0, r.display, INK)
+    for i in 0..3 {
+        let y = 350.0 + i.to_f32()*63.0
+        let amount = if i == 0 { "$322.85" } else if i == 1 { "$257.76" } else { "$210.72—$240.16" }
+        let c = if i == 2 { BLUE } else { INK }
+        type_at(mut v, mut st, "cost_name$i", label(i), 103.0, y, 44.0, r.bold, c)
+        right(mut v, mut st, "cost_val$i", amount, 976.0, y, 44.0, r.mono, c)
+    }
+    for i in 0..27 { slab(mut v, "tear$i", 66.0+i.to_f32()*35.5, 567.0, 22.0, 4.0, RULE) }
+    slab(mut v, "ink_strip", 61.0, 596.0, 958.0, 209.0, CYAN)
+    let saved = "$82.69—$112.13"
+    type_at(mut v, mut st, "amount", saved, 540.0-r.display.advance(saved, 150.0)*0.5, 595.0+22.0*(1.0-stamp), 150.0, r.display, INK.with_alpha(stamp))
+    let vs = "Saved 25.6—34.7% vs default OMP"
+    type_at(mut v, mut st, "pct", vs, 540.0-r.bold.advance(vs, 44.0)*0.5, 840.0, 44.0, r.bold, BLUE.with_alpha(tail))
+    st.layer_end(v)
+    let assumption = "Assumes 4.3% or 28% retrieval"
+    type_at(mut v, mut st, "rates", assumption, 540.0-r.mono.advance(assumption, 43.0)*0.5, 966.0, 43.0, r.mono, PAPER.with_alpha(tail))
+}
+
+priv fn Session.longevity(r: Session, mut v: ui.View<bloodshot.PreviewMsg>, mut st: bloodshot.Stage, t: u64) {
+    r.header(mut v, mut st, "EST. INPUT COST", INK)
+    let ink = snap(phase(t, 28170, 460))
+    type_at(mut v, mut st, "nine", "9 of 9", 58.0, 131.0, 214.0, r.display, INK)
+    for i in 0..9 {
+        let x = 619.0 + (i%3).to_f32()*136.0
+        let y = 175.0 + (i/3).to_f32()*85.0
+        let hit = snap(phase(t, 27700 + i*61, 160))
+        slab(mut v, "punch$i", x, y, 118.0, 65.0, INK)
+        if hit > 0.0 { holes(mut v, "hit$i", x+39.0, y+12.0, 1, 1.0, 41.0, CYAN.with_alpha(hit)) }
+    }
+    type_at(mut v, mut st, "long", "sessions with 100+ requests", 65.0, 445.0, 55.0, r.bold, INK)
+    type_at(mut v, mut st, "cheaper", "cost less with VCTX.", 65.0, 518.0, 55.0, r.bold, INK)
+    slab(mut v, "benefit", 64.0, 641.0, 952.0, 132.0, INK)
+    let benefit = "29.4—38.4% lower vs default OMP"
+    type_at(mut v, mut st, "benefit_pct", benefit, 540.0-r.bold.advance(benefit, 47.0)*0.5, 678.0, 47.0, r.bold, PAPER.with_alpha(ink))
+    type_at(mut v, mut st, "short_a", "At 28% retrieval, 11 of 20 shorter", 65.0, 840.0, 44.0, r.mono, INK)
+    type_at(mut v, mut st, "short_b", "sessions cost more.", 65.0, 907.0, 44.0, r.mono, INK)
+}
+
+priv fn Session.endboard(r: Session, mut v: ui.View<bloodshot.PreviewMsg>, mut st: bloodshot.Stage, t: u64) {
+    let crash = 1.0-snap(phase(t, 32200, 680))
+    let reveal = snap(phase(t, 32500, 460))
+    let open = snap(phase(t, 32700, 490))
+    let lift = 49.0 * (1.0 - open)
+    let p = Print { x: 67.0, y: 257.0, scale: 1.70, ink: CYAN }
+    let lead = Print { x: 67.0-crash*170.0, y: 257.0-crash*430.0, scale: 1.7+crash*7.4, ..p }
+    lead.mark(mut st)
+    if reveal > 0.0 {
+        let rest = Print { x: p.x+110.0*(1.0-reveal), ink: PAPER.with_alpha(reveal), ..p }
+        rest.rest(mut st)
+    }
+    for i in 0..2 {
+        let y: f32 = if i == 0 { 78.0 } else { 978.0 }
+        let x = phase(t, 32200, 3600)*68.0
+        holes(mut v, "row$i", 29.0+x*0.5, y, 28, 35.0, 17.0, RULE.with_alpha(0.45))
+    }
+    let line = "Virtual memory for coding agents"
+    type_at(mut v, mut st, "description", line, 540.0-r.mono.advance(line, 48.0)*0.5, 568.0+lift, 48.0, r.mono, PAPER.with_alpha(open))
+    let hosts = "OpenCode  /  Pi  /  Oh My Pi"
+    type_at(mut v, mut st, "hosts", hosts, 540.0-r.bold.advance(hosts, 43.0)*0.5, 681.0+lift, 43.0, r.bold, CYAN.with_alpha(open))
+    let url = "vctx.nethangabrielb.dev"
+    type_at(mut v, mut st, "link", url, 540.0-r.mono.advance(url, 42.0)*0.5, 821.0+lift, 42.0, r.mono, PAPER.with_alpha(open))
+}
+
+// The stepped shutter is ink, not a row of UI elements. Align its teeth with
+// the tape, reversing direction between the two halves of the film.
+priv fn shutter(mut v: ui.View<bloodshot.PreviewMsg>, mut st: bloodshot.Stage, t: u64, cut: u64, c: ui.Color) {
+    if t < bloodshot.ms(cut-300) { return }
+    st.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
+    let print = Print { x: 0.0, y: 0.0, scale: 1.0, ink: c }
+    for i in 0..12 {
+        let a = phase(t, cut - 300 + 9*i, 201)
+        let w = 1080.0*a*a
+        let x = if cut > 14400 { 0.0 } else { 1080.0-w }
+        let y = 90.0*i.to_f32()
+        if w > 0.0 { print.quad(mut st, pt(x,y), pt(x+w,y), pt(x+w,y+90.0), pt(x,y+90.0)) }
+    }
+    st.layer_end(v)
+}
+
+pub struct Session {
+    cmd: str
+    display: bloodshot.FaceTable
+    mono: bloodshot.FaceTable
+    bold: bloodshot.FaceTable
+}
+impl bloodshot.Painter for Session {
+    fn draw(r: Session, sample: bloodshot.Sample, mut st: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let bg = if t < bloodshot.ms(2400) || (t >= bloodshot.ms(11100) && t < bloodshot.ms(14400))
+            || (t >= bloodshot.ms(22900) && t < bloodshot.ms(27700)) { BLUE }
+            else if (t >= bloodshot.ms(8000) && t < bloodshot.ms(11100))
+            || (t >= bloodshot.ms(27700) && t < bloodshot.ms(32200)) { CYAN }
+            else if t >= bloodshot.ms(14400) && t < bloodshot.ms(18500) { PAPER } else { INK }
+        let root = v.style(ui.Style { bg: .Some(bg) })
+        v.stack("root", ui.Box { style: root, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            if t < bloodshot.ms(2400) {
+                r.opening(mut v, mut st, t)
+                shutter(mut v, mut st, t, 2400, INK)
+            } else if t < bloodshot.ms(8000) {
+                r.fold(mut v, mut st, t)
+                shutter(mut v, mut st, t, 8000, CYAN)
+            } else if t < bloodshot.ms(11100) {
+                r.recall(mut v, mut st, t, r.cmd)
+                shutter(mut v, mut st, t, 11100, BLUE)
+            } else if t < bloodshot.ms(14400) {
+                r.returned(mut v, mut st, t)
+                shutter(mut v, mut st, t, 14400, PAPER)
+            } else if t < bloodshot.ms(18500) {
+                r.evidence(mut v, mut st, t, false)
+                shutter(mut v, mut st, t, 18500, INK)
+            } else if t < bloodshot.ms(22900) {
+                r.evidence(mut v, mut st, t, true)
+                shutter(mut v, mut st, t, 22900, BLUE)
+            } else if t < bloodshot.ms(27700) {
+                r.bill(mut v, mut st, t)
+                shutter(mut v, mut st, t, 27700, CYAN)
+            } else if t < bloodshot.ms(32200) {
+                r.longevity(mut v, mut st, t)
+                shutter(mut v, mut st, t, 32200, INK)
+            } else {
+                r.endboard(mut v, mut st, t)
+            }
+        }
+    }
+}
+
+// Original procedural foley. Every sound belongs to a printed mark or a moving sheet.
+priv fn soundtrack(duration: u64, path: str) needs { std.sys.Fs } fails { bloodshot.Error } {
+    let tr = audio.sfx.Track.new(duration, 48000u32)
+    tr.stamp_thunk(bloodshot.ms(48), 0.0, 0.92)
+    tr.wipe_zip(bloodshot.ms(275), 220.0, 0.25, 0.42)
+    for i in 0..6 {
+        tr.page_flip(bloodshot.ms(2410 + i*72), -0.38+0.14*i.to_f32(), 0.4)
+    }
+    tr.sweep(bloodshot.ms(4380), 815.0, 180.0, 4400.0, 1.7, -0.6, 0.6, 0.23)
+    for i in 0..15 {
+        tr.ticker_tick(bloodshot.ms(5220 - 3*(15-i)*(15-i)), 0.66 + i.to_f64()*0.056, 0.34)
+    }
+    tr.stamp_thunk(bloodshot.ms(5240), 0.05, 0.97)
+    tr.sub_lock(bloodshot.ms(5240), 133.0, 45.0, 310.0, 0.65)
+    tr.tab_switch(bloodshot.ms(5530), -0.25, 0.48)
+    tr.tap(bloodshot.ms(8030), 295.0, 0.46, 92.0, 0.23, -0.28, 0.42)
+    tr.tap(bloodshot.ms(8190), 191.0, 0.46, 112.0, 0.31, 0.28, 0.63)
+    tr.tab_switch(bloodshot.ms(8950), -0.3, 0.65)
+    for i in 0..16 {
+        tr.key_tick(bloodshot.ms(9180 + 62*i + (i*i)%31), -0.38 + 0.048*i.to_f32(), 0.36)
+    }
+    tr.mouse_click(bloodshot.ms(10670), 0.48, 0.6)
+    tr.page_flip(bloodshot.ms(11100), 0.0, 0.58)
+    tr.stamp_thunk(bloodshot.ms(11310), 0.0, 0.82)
+    tr.wipe_zip(bloodshot.ms(11375), 220.0, 0.25, 0.42)
+    for cut in [2400u64, 8000u64, 11100u64, 14400u64, 18500u64, 22900u64, 27700u64, 32200u64] {
+        tr.sweep(bloodshot.ms(cut-290), 290.0, 3300.0, 210.0, 1.2, 0.62, -0.5, 0.16)
+    }
+    for at in [14400u64, 18500u64] {
+        tr.stamp_thunk(bloodshot.ms(at), 0.0, 0.68)
+        for i in 0..3 {
+            tr.wipe_zip(bloodshot.ms(at + 100 + 180*i), 210.0, -0.28 + 0.28*i.to_f32(), 0.23)
+            tr.key_tick(bloodshot.ms(at + 250 + i*180), 0.16, 0.28)
+        }
+    }
+    tr.page_flip(bloodshot.ms(22900), -0.26, 0.61)
+    tr.stamp_thunk(bloodshot.ms(23800), 0.0, 0.83)
+    tr.sub_lock(bloodshot.ms(23800), 139.0, 51.0, 350.0, 0.64)
+    for i in 0..9 {
+        tr.ticker_tick(bloodshot.ms(27700 + i*61), 0.78 + (i%3).to_f64()*0.12, 0.38)
+    }
+    tr.stamp_thunk(bloodshot.ms(28200), 0.16, 0.76)
+    tr.sub_lock(bloodshot.ms(32200), 184.0, 44.0, 555.0, 0.66)
+    tr.tab_switch(bloodshot.ms(32550), 0.12, 0.65)
+    tr.stamp_thunk(bloodshot.ms(32800), 0.0, 0.82)
+    tr.add_studio_bed(duration.to_f64()/1000000000.0, 48.0, -37.0)
+    tr.add_room_tone(-48.0)
+    // Leave a little silence on the cut. Ramp the bed in under the first
+    // stamp and let the last chord die away under the wordmark.
+    let edge = tr.sample_rate.to_u64() / 40
+    let length = tr.frames()
+    for side in 0..2 {
+        let fade = if side == 0 { edge } else { edge*18 }
+        for i in 0..(edge+fade) {
+            let u = if i < edge { 0.0 } else { (i-edge).to_f32() / fade.to_f32() }
+            let gain = u*u*(3.0-2.0*u)
+            let frame = if side == 0 { i } else { length-1-i }
+            let l = frame*2
+            tr.samples[l] = tr.samples[l] * gain
+            tr.samples[l+1] = tr.samples[l+1] * gain
+        }
+    }
+    bloodshot.write_wav_i16(path, tr.master_clean(-19.0, -2.5))?
+}
+
+priv fn measure_face(slot: u8) -> bloodshot.FaceTable needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let .Some(table) = bloodshot.FaceTable.measure(slot) else {
+        fail bloodshot.Error { kind: bloodshot.ErrorKind.Host, detail: "Cannot measure face $slot" }
+    }
+    table
+}
+
+priv fn scene() -> bloodshot.Scene<Session> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let fonts: Vec<bloodshot.FontSpec> = [
+        bloodshot.FontSpec { slot: DISPLAY, spec: "assets/fonts/anton.ttf" },
+        bloodshot.FontSpec { slot: MONO, spec: "assets/fonts/ibm-plex-mono-400.ttf" },
+        bloodshot.FontSpec { slot: BOLD, spec: "assets/fonts/openmono-brand-700.ttf" },
+    ]
+    for i in 0..fonts.len() {
+        if !bloodshot.register_font_file(fonts[i].spec, fonts[i].slot) {
+            fail bloodshot.Error { kind: bloodshot.ErrorKind.Host, detail: "Cannot load film typeface: ${fonts[i].spec}" }
+        }
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Test failure")
+    seq.seek(bloodshot.ms(2400))
+    let _ = seq.beat("Prompt")
+    seq.seek(bloodshot.ms(5240))
+    let _ = seq.beat("Archive")
+    seq.seek(bloodshot.ms(8000))
+    let _ = seq.beat("Question")
+    seq.seek(bloodshot.ms(9170))
+    let _ = seq.beat("read_ref")
+    seq.seek(bloodshot.ms(11100))
+    let _ = seq.beat("Original output")
+    seq.seek(bloodshot.ms(14400))
+    let _ = seq.beat("Average prompt")
+    seq.seek(bloodshot.ms(18500))
+    let _ = seq.beat("Native compactions")
+    seq.seek(bloodshot.ms(22900))
+    let _ = seq.beat("Estimated input cost")
+    seq.seek(bloodshot.ms(27700))
+    let _ = seq.beat("Long sessions")
+    seq.seek(bloodshot.ms(32200))
+    let _ = seq.beat("VCTX")
+    let duration = bloodshot.ms(35700)
+    seq.seek(duration)
+    let path = "target/vctx.wav"
+    soundtrack(duration, path)?
+    bloodshot.Scene<Session> {
+        title: "VCTX / obs_042", duration_ns: duration, tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec {
+            width_px: bloodshot.EvenPx(1080u32), height_px: bloodshot.EvenPx(1080u32)
+            fps: bloodshot.Fps(30u32), scale: bloodshot.BackingScale.OneX
+            ..bloodshot.CanvasSpec.hd1080p60()
+        }
+        rig: Session {
+            cmd: "read_ref({ id: \"obs_042\" })"
+            display: measure_face(DISPLAY)?, mono: measure_face(MONO)?, bold: measure_face(BOLD)?
+        }
+        cuts: [bloodshot.ms(2400), bloodshot.ms(5240), bloodshot.ms(8000), bloodshot.ms(11100),
+            bloodshot.ms(14400), bloodshot.ms(18500), bloodshot.ms(22900), bloodshot.ms(27700), bloodshot.ms(32200)]
+        fonts: move fonts
+        auto_glide: true, audio: [bloodshot.AudioClip.single(path)]
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { bloodshot.run_cli(scene()?) } catch {
+            e => { std.sys.Stdio.eprintln("VCTX: ${e.detail}"); 1u8 }
+        }
+    }
+}

@@ -1,7 +1,17 @@
 {
   "name": "pi-vctx",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "Virtual memory for Pi and Oh My Pi, with a standalone TypeScript core.",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi",
+    "oh-my-pi",
+    "coding-agent",
+    "context-management",
+    "prompt-caching",
+    "virtual-memory"
+  ],
   "license": "MIT",
   "homepage": "https://vctx.nethangabrielb.dev/",
   "repository": {
@@ -29,6 +39,8 @@
     "dist/omp-vctx"
   ],
   "pi": {
+    "video": "https://vctx.nethangabrielb.dev/launch/vctx.mp4",
+    "image": "https://vctx.nethangabrielb.dev/launch/cover.png",
     "extensions": [
       "./dist/pi-vctx/index.js"
     ]
