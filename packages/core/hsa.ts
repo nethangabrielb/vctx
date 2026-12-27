@@ -18,6 +18,8 @@ const EXCLUDED_TOOLS = new Set([
   "read_ref",
 ]);
 
+const FILE_READ_TOOL = /(?:^|__)(?:read|read_file|read_text_file|get_file)$/i;
+
 const SEARCH_OR_LOOKUP_EXACT = new Set([
   "read",
   "grep",
@@ -147,7 +149,11 @@ export function applyHsaEmptyWrapper(
     };
   }
 
-  if (!isSilentEmptyText(combinedText)) {
+  // An empty JSON container is file content, not a search with no matches.
+  const empty = FILE_READ_TOOL.test(toolName.trim())
+    ? combinedText.trim().length === 0
+    : isSilentEmptyText(combinedText);
+  if (!empty) {
     return {
       wrapped: false,
       content: undefined,
