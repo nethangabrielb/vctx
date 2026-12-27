@@ -172,6 +172,7 @@ describe("extension checkpoints", () => {
     process.env.PI_CODING_AGENT_DIR = path.join(cwd, "agent");
     try {
       const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => unknown>();
+      const activeTools: string[] = [];
       const messages: unknown[] = [];
       const warnings: string[] = [];
       let branch: Array<{ type: string; customType: string; data: unknown }> = [];
@@ -180,7 +181,8 @@ describe("extension checkpoints", () => {
         on: (event: string, handler: never) => handlers.set(event, handler),
         appendEntry: (customType: string, data: unknown) => branch.push({ type: "custom", customType, data }),
         getSettings: () => ({ compaction: { reserveTokens: 0 } }),
-        registerTool: () => {},
+        registerTool: ({ name }: { name: string }) => activeTools.push(name),
+        getActiveTools: () => activeTools,
         registerCommand: (_name: string, options: { handler: typeof command }) => (command = options.handler),
       } as unknown as ExtensionAPI);
       const ctx = {

@@ -31,10 +31,15 @@ interface MockHarnessOptions {
   sessionId: string;
   hasUI: boolean;
   contextWindow?: number;
+  reserveTokens?: number;
+  usageTokens?: number;
   provider?: string;
   baseUrl?: string;
   cost?: { input: number; cacheRead: number; cacheWrite: number };
-  branchEntries?: Array<{ type: string; customType?: string; data?: unknown; message?: unknown }>;
+  branchEntries?: Array<{
+    type: string; customType?: string; data?: unknown; message?: unknown;
+    fromHook?: boolean; details?: unknown; tokensBefore?: number;
+  }>;
   projectionMessages?: Array<Record<string, unknown>>;
   ompThreshold?: number;
   activeTools?: string[];
@@ -60,7 +65,7 @@ function createMockHarness(options: MockHarnessOptions) {
       appendedEntries.push({ customType, data });
     },
     getSettings() {
-      return { compaction: { reserveTokens: 0 } };
+      return { compaction: { reserveTokens: options.reserveTokens ?? 0 } };
     },
     registerTool(tool: RegisteredTool) {
       tools.set(tool.name, tool);
@@ -68,11 +73,9 @@ function createMockHarness(options: MockHarnessOptions) {
     registerCommand(name: string, cmd: RegisteredCommand) {
       commands.set(name, cmd);
     },
-    ...(options.activeTools && {
-      getActiveTools() {
-        return [...options.activeTools!];
-      },
-    }),
+    getActiveTools() {
+      return options.activeTools ?? [...tools.keys()];
+    },
   } as unknown as ExtensionAPI;
 
   const ctx = {
@@ -87,6 +90,9 @@ function createMockHarness(options: MockHarnessOptions) {
     },
     getSystemPrompt() {
       return options.ompThreshold ? ["First section", "Second section"] : "You are a coding assistant.";
+    },
+    getContextUsage() {
+      return { tokens: options.usageTokens };
     },
     sessionManager: {
       getSessionId() {
@@ -552,7 +558,7 @@ describe("extension integration hooks (read_ref, compaction, rehydration, calibr
         undefined,
       );
       // Otherwise a slow LLM compaction looks like pi-vctx is broken (#8).
-      assert.match(harnessC.notifications.at(-1)!.message, /can free only ~\d[\d,]* tokens.*built-in compaction/);
+      assert.match(harnessC.notifications.at(-1)!.message, /can free ~\d[\d,]* tokens.*leaving compaction to the host/);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
@@ -813,18 +819,113 @@ describe("extension integration hooks (read_ref, compaction, rehydration, calibr
     }
   });
 
+  it("previews and folds pre-install Pi history on resume without prior tool events or checkpoints", async () => {
+    const { messages } = buildFlushMessages(20, 170);
+    const options = {
+      cwd: suiteAgentDir, sessionId: "pre-install", hasUI: true, contextWindow: 100_000,
+      reserveTokens: 15_000, projectionMessages: messages, usageTokens: 44_291,
+    };
+    const harness = createMockHarness(options);
+    harness.emit("session_start", { reason: "resume" });
+    await withEnv({ VCTX_INTERCEPT_COMPACT: "0" }, async () => {
+      await harness.runCommand("vctx", "status");
+      const before = harness.notifications.at(-1)!.message;
+      assert.match(before, /Folding +Eligible/);
+      assert.match(before, /Window +85,000 tokens/);
+      assert.match(before, /Pi usage +44,291 tokens/);
+      assert.match(before, /Intercept +Off/);
+      assert.equal(harness.appendedEntries.length, 0);
+      assert.equal(existsSync(path.join(suiteAgentDir, "vctx", options.sessionId, "refs")), false);
+      assert.equal(harness.emit("session_before_compact", { reason: "threshold" }), undefined);
+
+      const sent = harness.emit("context_with_system", { messages }) as { messages: unknown[] };
+      assert.ok(sent.messages.length < messages.length);
+      assert.equal(sent.messages[1], messages[1], "original user message retained");
+      assert.equal(harness.appendedEntries.length, 1);
+      await harness.runCommand("vctx", "status");
+      const estimates = harness.notifications.at(-1)!.message.match(/History +~([\d.]+)k tokens.*~([\d.]+)k after VCTX/);
+      assert.ok(estimates && Number(estimates[1]) > Number(estimates[2]));
+      assert.deepEqual(harness.emit("context_with_system", { messages }), sent);
+      assert.equal(harness.appendedEntries.length, 1);
+
+      // A host can switch sessions before dispatching its next session_start event.
+      const switched = createMockHarness({ ...options, sessionId: "different-session" });
+      switched.emit("session_start", {});
+      switched.setSessionId(options.sessionId);
+      switched.setBranchEntries([{ type: "custom", ...harness.appendedEntries[0]! }]);
+      assert.deepEqual(switched.emit("context_with_system", { messages }), sent);
+      assert.equal(switched.appendedEntries.length, 0, "must restore, not archive the same turns twice");
+      const restored = await switched.callTool("read_ref", { id: "obs_001" });
+      assert.match(restored.content[0]!.text, /file_1.ts line 1: x+/);
+    });
+  });
+
+  it("explains the active gate without flushing and drops obsolete vetoes after an extension cut", async () => {
+    const { messages } = buildFlushMessages(14, 120);
+    const harness = createMockHarness({
+      cwd: suiteAgentDir, sessionId: "extension-cut", hasUI: true, contextWindow: 100_000,
+      projectionMessages: messages, provider: "llama.cpp", cost: { input: 0, cacheRead: 0, cacheWrite: 0 },
+    });
+    await harness.runCommand("vctx", "status");
+    assert.match(harness.notifications.at(-1)!.message, /Below local high-water/);
+    assert.equal(harness.appendedEntries.length, 0);
+    await harness.runCommand("vctx", "flush");
+    assert.equal(harness.appendedEntries.length, 1);
+    const threshold = { reason: "threshold", willRetry: false };
+    assert.deepEqual(harness.emit("session_before_compact", threshold), { cancel: true });
+    assert.equal(harness.emit("session_before_compact", { reason: "overflow", willRetry: false }), undefined);
+    // A short visible answer can carry a large amount of hidden reasoning in the provider receipt.
+    harness.setProjectionMessages([...messages, { role: "assistant", content: "Done", usage: { output: 95_000 } }]);
+    await harness.runCommand("vctx", "status");
+    const large = harness.notifications.at(-1)!.message.match(/History +~([\d.]+)k tokens.*~([\d.]+)k after VCTX/);
+    assert.ok(large && Number(large[1]) > Number(large[2]) && Number(large[2]) >= 95);
+    assert.equal(harness.emit("session_before_compact", threshold), undefined);
+    harness.setBranchEntries([
+      { type: "custom", ...harness.appendedEntries[0]! },
+      { type: "compaction", fromHook: true, details: { compactor: "pi-tuck" }, tokensBefore: 44_291 },
+    ]);
+    harness.setProjectionMessages([{ role: "user", content: "Continue from the summary" }]);
+    await harness.runCommand("vctx", "status");
+    const after = harness.notifications.at(-1)!.message;
+    assert.match(after, /No eligible older turns/);
+    assert.match(after, /Last cut +pi-tuck.*44,291 tokens before/);
+    assert.equal(harness.emit("session_before_compact", threshold), undefined);
+    assert.equal(harness.appendedEntries.length, 1);
+  });
+
+  it("distinguishes a small eligible batch from a cache break-even wait", async () => {
+    const { messages } = buildFlushMessages(5, 75);
+    await withEnv({ VCTX_MODE: "api", VCTX_HOT_WINDOW: "2", VCTX_MIN_BATCH_TOKENS: "10000" }, async () => {
+      const harness = createMockHarness({
+        cwd: suiteAgentDir, sessionId: "small-batch", hasUI: true, contextWindow: 40_000, projectionMessages: messages,
+      });
+      await harness.runCommand("vctx", "status");
+      assert.match(harness.notifications.at(-1)!.message, /Waiting for cache break-even/);
+      harness.setProjectionMessages([...messages, { role: "user", content: "u".repeat(106_000) }]);
+      await harness.runCommand("vctx", "status");
+      assert.match(harness.notifications.at(-1)!.message, /Below minimum batch/);
+      assert.equal(harness.appendedEntries.length, 0);
+    });
+  });
+
   it("skips folding in context_with_system, session_before_compact, and /vctx flush when read_ref is absent from active tools", async () => {
     const cwd = mkdtempSync(path.join(tmpdir(), "pi-vctx-subagent-"));
     try {
       const { messages, toolEvents } = buildFlushMessages(18, 120);
+      const activeTools = ["read", "edit", "bash"];
       const harness = createMockHarness({
         cwd,
         sessionId: "restricted-child",
         hasUI: true,
         contextWindow: 40_000,
         projectionMessages: messages,
-        activeTools: ["read", "edit", "bash"],
+        activeTools,
       });
+      harness.emit("session_start", { reason: "resume" });
+      assert.match(harness.statuses.at(-1)!.text, /Paused.*read_ref/);
+      await harness.runCommand("vctx", "status");
+      assert.match(harness.notifications.at(-1)!.message, /Paused +read_ref is not active.*Resume +Include read_ref/s);
+      assert.doesNotMatch(harness.notifications.at(-1)!.message, /Ready/);
       for (const toolEvent of toolEvents) harness.emit("tool_result", toolEvent);
 
       assert.equal(harness.emit("context_with_system", { messages }), undefined);
@@ -833,6 +934,11 @@ describe("extension integration hooks (read_ref, compaction, rehydration, calibr
       assert.match(harness.notifications.at(-1)!.message, /read_ref is not active/);
       assert.equal(harness.appendedEntries.length, 0);
       assert.equal(existsSync(path.join(suiteAgentDir, "vctx", "restricted-child", "refs")), false);
+      assert.deepEqual(activeTools, ["read", "edit", "bash"], "respect the host allowlist");
+      activeTools.push("read_ref");
+      assert.ok(harness.emit("context_with_system", { messages }));
+      assert.match(harness.statuses.at(-1)!.text, /saved/);
+      assert.equal(harness.appendedEntries.length, 1);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -859,6 +965,7 @@ describe("extension integration hooks (read_ref, compaction, rehydration, calibr
       activeTools.push("read");
       const afterToggle = harness.emit("context_with_system", { messages }) as { messages: unknown[] } | undefined;
       assert.deepEqual(afterToggle, first);
+      assert.equal(harness.emit("session_before_compact", { reason: "threshold" }), undefined);
 
       const more = buildFlushMessages(18, 120, "extra");
       const extraMessages = [...messages, ...more.messages];
