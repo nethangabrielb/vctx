@@ -105,7 +105,7 @@ In `auto` mode, local providers (`llama.cpp`, `ollama`, `vllm`, `sglang`, `lmstu
 
 ## Development & Benchmarks
 
-Use Node.js 22.19+ and the pnpm version in `package.json`. The workspace root is private. `packages/pi-vctx` publishes `pi-vctx` and its `pi-vctx/core` export. OMP loads the native adapter from a tagged checkout without a separate Pi installation. The npm package also retains the OMP entry point for existing npm users. OpenCode loads the server plugin directly from the repository root.
+Use Node.js 22.19+ and the pnpm version in `package.json`. The workspace root is private. `packages/pi-vctx` publishes `pi-vctx` and its `pi-vctx/core` export. OMP loads the native adapter from a tagged checkout without a separate Pi installation. The npm package also retains the OMP entry point for existing npm users. OpenCode loads the `./server` and `./tui` exports from the same npm package.
 
 ```bash
 pnpm install --frozen-lockfile
@@ -213,14 +213,14 @@ Check `/vctx status` for the effective OMP threshold. Refs and metrics live unde
 
 ## Installing in OpenCode
 
-OpenCode 2.4.2 loads the VCTX server and terminal UI from the same package:
+OpenCode 2.4.2 loads the VCTX server and terminal UI from the `pi-vctx` npm package. A Pi installation is not required:
 
 ```sh
-opencode plugin add github:nethangabrielb/vctx
+opencode plugin add pi-vctx
 opencode plugin list
 ```
 
-Restart OpenCode after installation. To update, run `opencode plugin update github:nethangabrielb/vctx`. For local development, add the absolute path to the VCTX checkout (not a file) to the `plugins` array in `opencode.json` instead of installing a second copy.
+Restart OpenCode after installation. To update, run `opencode plugin update pi-vctx`. For local development, add the absolute path to the VCTX checkout (not a file) to the `plugins` array in `opencode.json` instead of installing a second copy.
 
 VCTX projects capsules into primary model requests without rewriting the stored conversation. The original system instructions and user messages remain intact. OpenCode still manages native compaction. Agents without access to `read_ref` keep the original prompt.
 
