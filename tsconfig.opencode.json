@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.build.json",
+  "compilerOptions": {
+    "outDir": "./packages/opencode-vctx/dist",
+    "declaration": false
+  },
+  "include": [
+    "packages/opencode-vctx/**/*.ts",
+    "packages/opencode-vctx/**/*.tsx"
+  ]
+}

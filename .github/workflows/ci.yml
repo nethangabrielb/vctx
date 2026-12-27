@@ -29,8 +29,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: pnpm run check:web && pnpm run check:release --published
 
-      - name: Typecheck, test and pack the Pi distribution
-        run: pnpm run typecheck && pnpm test && pnpm run pack:pi
+      - name: Typecheck, test and pack Pi and OpenCode
+        run: pnpm run typecheck && pnpm test && pnpm run pack:hosts
 
   commit-lint:
     if: github.event_name == 'pull_request'

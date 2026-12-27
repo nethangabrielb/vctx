@@ -4,13 +4,13 @@ import { readFileSync, writeFileSync } from "node:fs";
 const json = path => JSON.parse(readFileSync(path, "utf8"));
 const { version, repository } = json("package.json");
 const repo = new URL(repository.url).pathname.slice(1).replace(/\.git$/, "");
-for (const host of ["pi-vctx", "omp-vctx"]) {
+for (const host of ["pi-vctx", "omp-vctx", "opencode-vctx"]) {
   if (json(`packages/${host}/package.json`).version !== version) {
     throw new Error(`${host} must match the workspace release ${version}`);
   }
 }
 
-// The stable catalog intentionally trails the workspace until both releases exist.
+// The stable catalog trails the workspace until GitHub and npm releases exist.
 const file = ".omp-plugin/marketplace.json";
 const catalog = json(file);
 const plugin = catalog.plugins.find(entry => entry.name === "omp-vctx");
@@ -25,8 +25,12 @@ if (!promote && (plugin.source.source !== "github" || plugin.source.repo !== rep
 if (promote || process.argv.includes("--published")) {
   const release = JSON.parse(execFileSync("gh", ["release", "view", ref, "--repo", repo, "--json", "isDraft,isPrerelease"]));
   if (release.isDraft || release.isPrerelease) throw new Error(`${ref} is not a stable GitHub release`);
-  const published = execFileSync("npm", ["view", `pi-vctx@${target}`, "version"], { encoding: "utf8" }).trim();
-  if (published !== target) throw new Error(`pi-vctx@${target} is not published`);
+  const packages = target === version ? ["pi-vctx", "opencode-vctx"] : ["pi-vctx"];
+  for (const name of packages) {
+    const spec = `${name}@${target}`;
+    const published = execFileSync("npm", ["view", spec, "version"], { encoding: "utf8" }).trim();
+    if (published !== target) throw new Error(`${spec} is not published`);
+  }
 }
 
 if (promote) {

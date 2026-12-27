@@ -16,4 +16,4 @@
 
 - [ ] `pnpm run typecheck`
 - [ ] `pnpm test`
-- [ ] `pnpm run pack:pi`
+- [ ] `pnpm run pack:hosts`

@@ -6,6 +6,6 @@
     "sourceMap": false,
     "declarationMap": false
   },
-  "include": ["packages/**/*.ts", "packages/**/*.tsx"],
+  "include": ["packages/pi-vctx/**/*.ts", "packages/omp-vctx/**/*.ts"],
   "exclude": ["node_modules", "**/dist"]
 }

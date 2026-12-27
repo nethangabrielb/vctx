@@ -1,7 +1,7 @@
 {
   "name": "pi-vctx",
-  "version": "0.6.0",
-  "description": "Virtual memory for Pi, Oh My Pi and OpenCode, with a standalone TypeScript core.",
+  "version": "0.7.0",
+  "description": "Virtual memory for Pi and Oh My Pi, with a standalone TypeScript core.",
   "license": "MIT",
   "homepage": "https://vctx.nethangabrielb.dev/",
   "repository": {
@@ -20,12 +20,13 @@
     "./core": {
       "types": "./dist/core/index.d.ts",
       "import": "./dist/core/index.js"
-    },
-    "./server": "./dist/opencode-vctx/index.js",
-    "./tui": "./dist/opencode-vctx/tui.jsx"
+    }
   },
   "files": [
-    "dist"
+    "dist/core",
+    "dist/runtime",
+    "dist/pi-vctx",
+    "dist/omp-vctx"
   ],
   "pi": {
     "extensions": [
