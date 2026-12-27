@@ -1,6 +1,6 @@
 function selectLinkedAgent() {
   const agent = location.hash.slice(1);
-  if (agent === 'pi' || agent === 'omp') {
+  if (agent === 'pi' || agent === 'omp' || agent === 'opencode') {
     const radio = /** @type {HTMLInputElement} */ (document.querySelector('input[value="' + agent + '"]'));
     radio.checked = true;
   }

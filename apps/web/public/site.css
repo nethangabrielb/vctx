@@ -28,14 +28,16 @@ a:hover { color: var(--ink); }
 h1 img { display: block; width: 188px; height: auto; }
 .intro { margin: 24px 0; max-width: 53ch; font-size: 16px; }
 fieldset, nav, footer, .command, summary, .tape-heading, .key, .key li { display: flex; align-items: center; }
-fieldset { padding: 0; border: 0; margin: 0 0 8px; gap: 6px; }
+fieldset { padding: 0; border: 0; margin: 0 0 8px; gap: 6px; flex-wrap: wrap; }
 legend { float: left; padding: 0 10px 0 0; color: var(--muted); font-size: 13px; }
 label { position: relative; padding: 6px 12px; font-weight: bold; cursor: pointer; }
 label input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 label:has(:focus-visible) { outline: 2px solid var(--link); outline-offset: 2px; }
 label:hover { background: var(--empty); }
 label:has(:checked) { background: var(--signal); }
-fieldset:has([value="pi"]:checked) ~ #omp, fieldset:has([value="omp"]:checked) ~ #pi { display: none; }
+fieldset:has([value="pi"]:checked) ~ article:not(#pi),
+fieldset:has([value="omp"]:checked) ~ article:not(#omp),
+fieldset:has([value="opencode"]:checked) ~ :is(article:not(#opencode), .verify) { display: none; }
 .command { gap: 8px; padding: 14px 14px 14px 18px; justify-content: space-between; background: var(--ink); color: var(--paper); font-size: 14px; }
 .command button { min-height: 38px; padding: 4px 9px; border: 1px solid #90afcb; font-size: 13px; }
 .command button:hover { background: var(--paper); color: var(--ink); }

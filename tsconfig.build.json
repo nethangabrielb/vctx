@@ -6,7 +6,6 @@
     "sourceMap": false,
     "declarationMap": false
   },
-  "include": [
-    "packages/**/*.ts"
-  ]
+  "include": ["packages/**/*.ts", "packages/**/*.tsx"],
+  "exclude": ["node_modules", "**/dist"]
 }
