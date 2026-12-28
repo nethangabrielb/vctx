@@ -6,12 +6,12 @@
   "plugins": [
     {
       "name": "omp-vctx",
-      "version": "0.7.2",
+      "version": "0.7.3",
       "description": "Virtual memory for Oh My Pi. Archive older turns locally and retrieve original tool output with read_ref.",
       "source": {
         "source": "github",
         "repo": "nethangabrielb/vctx",
-        "ref": "v0.7.2"
+        "ref": "v0.7.3"
       }
     }
   ]
