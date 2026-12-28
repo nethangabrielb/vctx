@@ -253,6 +253,7 @@ Thanks to everyone who has helped improve VCTX:
 - [@aj3423](https://github.com/aj3423): reported the silent compaction fallback ([#8](https://github.com/nethangabrielb/vctx/issues/8))
 - [@ahmetipkin](https://github.com/ahmetipkin): much smaller session files through incremental checkpoints ([#6](https://github.com/nethangabrielb/vctx/pull/6))
 - [@kakkoyun](https://github.com/kakkoyun): private storage outside project folders and the `read_ref` guard ([#12](https://github.com/nethangabrielb/vctx/pull/12))
+- [@ardatarhan](https://github.com/ardatarhan): kept empty JSON files intact in file reads ([#30](https://github.com/nethangabrielb/vctx/pull/30))
 
 ---
 
