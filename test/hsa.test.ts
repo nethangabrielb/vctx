@@ -45,6 +45,17 @@ describe("HSA empty-result tool-boundary hygiene", () => {
     assert.equal(emptyJsonObj.wrapped, true);
   });
 
+  it("preserves empty JSON objects and arrays as file contents", () => {
+    for (const tool of ["read", "Read", "read_file", "get_file", "mcp__fs__read_text_file"]) {
+      for (const text of ["{}", "[]", "{\n  }\n", "[  ]\n"]) {
+        const result = applyHsaEmptyWrapper(tool, [{ type: "text", text }], false);
+        assert.equal(result.wrapped, false, `${tool} replaced ${JSON.stringify(text)}`);
+        assert.equal(result.content, undefined);
+        assert.equal(result.text, text);
+      }
+    }
+  });
+
   it("never wraps when isError is true", () => {
     const res = applyHsaEmptyWrapper("grep", [{ type: "text", text: "" }], true);
     assert.equal(res.wrapped, false);
