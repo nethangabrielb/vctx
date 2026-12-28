@@ -1,6 +1,6 @@
 {
   "name": "opencode-vctx",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Virtual memory for OpenCode, with a live prompt indicator, local archives and on-demand retrieval.",
   "keywords": [
     "opencode-plugin",
