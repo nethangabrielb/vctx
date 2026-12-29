@@ -225,7 +225,7 @@ export function formatAutoFlushNotification(
   return `⚡ VCTX folded ${foldedInBatch} ${itemLabel} (~${reclaimedTokens.toLocaleString()} tokens reclaimed, ${formatFlushReason(reason)})`;
 }
 
-export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime) {
+export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: CallDescriber) {
   let engine: ContextEngine | undefined;
   let checkpointLog = new CheckpointLog();
   let meter: ProviderUsageMeter | undefined;
@@ -245,7 +245,7 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime) {
   const createEngine = (config: EngineConfigInput): ContextEngine =>
     process.env.VCTX_ENGINE?.trim() === "legacy"
       ? new VirtualContextEngine(config)
-      : new GenerationalEngine(config, omp?.describeCall);
+      : new GenerationalEngine(config, describeCall ?? omp?.describeCall);
 
   const saveCheckpoint = (checkpoint: AnyCheckpoint | undefined): void => {
     if (!checkpoint) return;
@@ -509,7 +509,7 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime) {
 
   pi.registerTool({
     name: "read_ref",
-    ...(omp && { loadMode: "essential" }),
+    ...(omp ? { loadMode: "essential" } : { exposure: "model-only" as const }),
     label: "Read Ref",
     description:
       'Retrieve archived tool output ("obs_001"), a capsule ("gen_001"), or the session ledger ("manifest").',

@@ -14,6 +14,8 @@ import piVctxExtension, {
 type EventHandler = (event: unknown, ctx: ExtensionContext) => unknown;
 type RegisteredTool = {
   name: string;
+  exposure?: string;
+  loadMode?: string;
   execute: (
     toolCallId: string,
     params: Record<string, unknown>,
@@ -151,6 +153,9 @@ function createMockHarness(options: MockHarnessOptions) {
     },
     setProjectionMessages(msgs: Array<Record<string, unknown>>) {
       projectionMessages = msgs;
+    },
+    getTool(name: string) {
+      return tools.get(name);
     },
     notifications,
     statuses,
@@ -974,6 +979,67 @@ describe("extension integration hooks (read_ref, compaction, rehydration, calibr
       const projectedMore = harness.emit("context_with_system", { messages: extraMessages }) as { messages: unknown[] } | undefined;
       assert.ok(projectedMore?.messages);
       assert.equal(harness.appendedEntries.length, beforeEntries);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("summarizes Pi codemode nestedCalls in capsules, keeps read_ref model-only, and retrieves archived codemode output", async () => {
+    const cwd = mkdtempSync(path.join(tmpdir(), "pi-vctx-codemode-"));
+    try {
+      const { messages: tailMessages } = buildFlushMessages(16, 120, "tail");
+      const scriptCode = `const src = await tools.read({ path: "src/server.ts" });\nconst res = await tools.bash({ command: "npm test" });\n// ${"x".repeat(300)}`;
+      const scriptOutput = `Script completed\nWall time 0.4 seconds\nOutput:\n${"PASS server.test.ts\n".repeat(120)}`;
+      const messages = [
+        { role: "system", content: "Leading system prompt" },
+        { role: "user", content: [{ type: "text", text: "Run checks via codemode" }] },
+        {
+          role: "assistant",
+          timestamp: 10,
+          content: [{ type: "toolCall", id: "cm_1", name: "codemode", arguments: { code: scriptCode } }],
+        },
+        {
+          role: "toolResult",
+          toolCallId: "cm_1",
+          toolName: "codemode",
+          content: [{ type: "text", text: scriptOutput }],
+          nestedCalls: {
+            complete: true,
+            calls: [
+              { id: "cm_1/1", name: "read", arguments: { path: "src/server.ts" }, status: "ok" },
+              { id: "cm_1/2", name: "bash", arguments: { command: "npm test" }, status: "ok" },
+            ],
+          },
+          isError: false,
+          timestamp: 11,
+        },
+        ...tailMessages.slice(2),
+      ];
+      const harness = createMockHarness({
+        cwd,
+        sessionId: "pi-codemode-session",
+        hasUI: false,
+        contextWindow: 40_000,
+        projectionMessages: messages,
+      });
+
+      assert.equal(harness.getTool("read_ref")?.exposure, "model-only");
+      const projected = harness.emit("context_with_system", { messages }) as {
+        messages: Array<{ role: string; toolCallId?: string; content?: Array<{ text?: string }> }>;
+      } | undefined;
+      assert.ok(projected?.messages);
+
+      const capsuleText = projected.messages
+        .filter((m) => m.role === "toolResult" && m.toolCallId?.startsWith("vctx_"))
+        .map((m) => m.content?.[0]?.text ?? "")
+        .join("\n");
+      assert.doesNotMatch(capsuleText, /codemode: codemode/);
+      assert.match(capsuleText, /#obs_001 codemode: \$ npm test; read src\/server\.ts \|/);
+
+      const ref = await harness.callTool("read_ref", { id: "obs_001" });
+      assert.equal(ref.isError, false);
+      assert.ok(ref.content[0]!.text.includes('tools.read({ path: "src/server.ts" })'));
+      assert.ok(ref.content[0]!.text.includes("PASS server.test.ts"));
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
