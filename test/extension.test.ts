@@ -3,13 +3,18 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, serializeConversation, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { VirtualContextStore } from "../packages/core/store.ts";
 import piVctxExtension, {
   formatAutoFlushNotification,
   formatFlushReason,
   registerVctx,
 } from "../packages/pi-vctx/index.ts";
+import {
+  COMPACTION_CAPSULE_MAX_CHARS,
+  expandCapsulesForCompaction,
+  splitCapsuleText,
+} from "../packages/runtime/compaction.ts";
 
 type EventHandler = (event: unknown, ctx: ExtensionContext) => unknown;
 type RegisteredTool = {
@@ -1040,6 +1045,179 @@ describe("extension integration hooks (read_ref, compaction, rehydration, calibr
       assert.equal(ref.isError, false);
       assert.ok(ref.content[0]!.text.includes('tools.read({ path: "src/server.ts" })'));
       assert.ok(ref.content[0]!.text.includes("PASS server.test.ts"));
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("splits oversized capsules for Pi compaction without breaking tool pairing or surrogate pairs", () => {
+    const emojiLine = "😀".repeat(1200);
+    const lines = Array.from({ length: 40 }, (_, i) => `#obs_${String(i + 1).padStart(3, "0")} read: src/module_${i + 1}.ts | 100 lines, 4.0KB`);
+    const bigText = `[gen_001: earlier turns, archived]\n${lines.join("\n")}\n${emojiLine}`;
+    const chunks = splitCapsuleText(bigText, COMPACTION_CAPSULE_MAX_CHARS);
+    assert.ok(chunks.length >= 3);
+    for (const chunk of chunks) {
+      assert.ok(chunk.length <= COMPACTION_CAPSULE_MAX_CHARS);
+      // No lone UTF-16 surrogates from mid-character slicing.
+      assert.doesNotMatch(chunk, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    }
+    assert.ok(chunks.join("\n").includes("#obs_001"));
+    assert.ok(chunks.join("\n").includes("#obs_040"));
+
+    const expanded = expandCapsulesForCompaction([
+      { role: "user", content: [{ type: "text", text: "Keep going" }] },
+      {
+        role: "assistant",
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "vctx_gen_001_0", name: "read_ref", arguments: { id: "gen_001" } }],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "vctx_gen_001_0",
+        toolName: "read_ref",
+        content: [{ type: "text", text: bigText }],
+        isError: false,
+      },
+    ]);
+    assert.equal(expanded.length, 1 + chunks.length * 2);
+    const open = new Set<string>();
+    for (const msg of expanded) {
+      if (msg.role === "assistant") {
+        for (const block of msg.content as Array<{ type: string; id: string }>) {
+          if (block.type === "toolCall") open.add(block.id);
+        }
+      } else if (msg.role === "toolResult") {
+        assert.ok(open.delete(msg.toolCallId!), `unmatched toolResult ${msg.toolCallId}`);
+        const text = (msg.content as Array<{ text: string }>)[0]!.text;
+        assert.ok(text.length <= COMPACTION_CAPSULE_MAX_CHARS);
+      }
+    }
+    assert.deepEqual([...open], []);
+  });
+
+  it("projects Pi compaction preparation on manual/overflow/intercept-off handoff without truncating capsules or touching OMP", async () => {
+    const cwd = mkdtempSync(path.join(tmpdir(), "pi-vctx-compact-handoff-"));
+    try {
+      // Build a long session with 45 turns so VCTX folds multi-turn capsules > 2,000 chars.
+      const messages: Array<Record<string, unknown>> = [
+        { role: "system", content: "Leading system prompt" },
+        { role: "user", content: [{ type: "text", text: "Audit every module" }] },
+      ];
+      for (let i = 1; i <= 45; i++) {
+        const id = `long_${i}`;
+        messages.push({
+          role: "assistant",
+          timestamp: 1_000 + i,
+          content: [
+            { type: "text", text: `Checked module ${i} and recorded finding F-${i}.` },
+            {
+              type: "toolCall",
+              id,
+              name: "edit",
+              arguments: { path: `src/module_${i}.ts`, oldText: "a".repeat(600), newText: "b".repeat(600) },
+            },
+          ],
+        });
+        messages.push({
+          role: "toolResult",
+          toolCallId: id,
+          toolName: "edit",
+          timestamp: 1_000 + i,
+          isError: false,
+          content: [{ type: "text", text: `Updated src/module_${i}.ts\n${"diff line\n".repeat(120)}` }],
+        });
+      }
+
+      const rawToSummarize = messages.slice(1, -6); // keep last 3 turns hot, summarize the rest
+      const rawSerialized = serializeConversation(convertToLlm(rawToSummarize as never));
+
+      await withEnv({ VCTX_INTERCEPT_COMPACT: "0", VCTX_MODE: "local", VCTX_LOCAL_HIGH_WATER: "0.25", VCTX_MIN_BATCH_TOKENS: "500" }, () => {
+        const harness = createMockHarness({
+          cwd,
+          sessionId: "pi-long-compact",
+          hasUI: false,
+          contextWindow: 40_000,
+          projectionMessages: messages,
+        });
+
+        // Trigger a real VCTX fold first via context_with_system.
+        const projected = harness.emit("context_with_system", { messages }) as { messages: unknown[] } | undefined;
+        assert.ok(projected?.messages);
+        const checkpointsBefore = harness.appendedEntries.length;
+        assert.ok(checkpointsBefore >= 1);
+
+        // Manual /compact with VCTX_INTERCEPT_COMPACT=0 (same scenario as issue #35).
+        const manualPrep = {
+          messagesToSummarize: rawToSummarize.slice(),
+          turnPrefixMessages: [],
+        };
+        const manualResult = harness.emit("session_before_compact", {
+          reason: "manual",
+          willRetry: false,
+          preparation: manualPrep,
+        });
+        assert.equal(manualResult, undefined, "never cancel manual compaction");
+        assert.equal(harness.appendedEntries.length, checkpointsBefore, "handoff must not write new checkpoints");
+
+        const projectedSerialized = serializeConversation(convertToLlm(manualPrep.messagesToSummarize as never));
+        assert.ok(
+          projectedSerialized.length < rawSerialized.length * 0.35,
+          `expected big compaction reduction: raw=${rawSerialized.length}, projected=${projectedSerialized.length}`,
+        );
+        assert.doesNotMatch(projectedSerialized, /more characters truncated/, "capsules must not be chopped at Pi's 2k toolResult cap");
+        assert.ok(projectedSerialized.includes("finding F-1."), "earliest folded assistant text preserved");
+        assert.ok(projectedSerialized.includes("finding F-35."), "later folded assistant text preserved");
+
+        // Overflow recovery also gets projected.
+        const overflowPrep = {
+          messagesToSummarize: rawToSummarize.slice(),
+          turnPrefixMessages: [],
+        };
+        assert.equal(
+          harness.emit("session_before_compact", {
+            reason: "overflow",
+            willRetry: true,
+            preparation: overflowPrep,
+          }),
+          undefined,
+        );
+        assert.ok(overflowPrep.messagesToSummarize.length < rawToSummarize.length);
+
+        // Frozen preparation degrades gracefully without throwing.
+        const frozen = Object.freeze(rawToSummarize.slice()) as unknown as Array<Record<string, unknown>>;
+        assert.equal(
+          harness.emit("session_before_compact", {
+            reason: "manual",
+            willRetry: false,
+            preparation: { messagesToSummarize: frozen, turnPrefixMessages: [] },
+          }),
+          undefined,
+        );
+
+        // OMP handoff stays completely untouched.
+        const ompHarness = createMockHarness({
+          cwd,
+          sessionId: "omp-untouched-compact",
+          hasUI: false,
+          contextWindow: 40_000,
+          ompThreshold: 35_000,
+          projectionMessages: messages,
+        });
+        assert.ok(ompHarness.emit("context", { messages: messages.slice(1) }));
+        const ompPrep = {
+          messagesToSummarize: rawToSummarize.slice(),
+          turnPrefixMessages: [],
+        };
+        assert.equal(
+          ompHarness.emit("session_before_compact", {
+            reason: "manual",
+            willRetry: false,
+            preparation: ompPrep,
+          }),
+          undefined,
+        );
+        assert.deepEqual(ompPrep.messagesToSummarize, rawToSummarize);
+      });
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
