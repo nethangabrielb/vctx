@@ -25,6 +25,7 @@ import {
   type VctxMessageLike,
 } from "../core/index.ts";
 import { foldNotice, statusDetails, statusLine } from "./presentation.ts";
+import { projectCompactionPreparation, type CompactionPreparationLike } from "./compaction.ts";
 import {
   DEFAULT_CONTEXT_WINDOW,
   buildConfig,
@@ -455,15 +456,24 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
   });
 
   pi.on("session_before_compact", (event, ctx) => {
-    if (!parseEnvBoolean("VCTX_INTERCEPT_COMPACT", true)) {
+    const handoff = () => {
+      if (omp) return undefined;
+      const active = ensureEngine(ctx);
+      if (active.getStats().flushCount === 0) return undefined;
+      const preparation = (event as { preparation?: CompactionPreparationLike }).preparation;
+      projectCompactionPreparation(preparation, active, runtimeFor(ctx));
       return undefined;
+    };
+
+    if (!parseEnvBoolean("VCTX_INTERCEPT_COMPACT", true)) {
+      return handoff();
     }
     // Never block manual requests, overflow recovery, or a host without retrieval.
     if (omp ? !omp.thresholdCompaction : event.reason !== "threshold" || event.willRetry) {
-      return undefined;
+      return handoff();
     }
     const active = ensureEngine(ctx);
-    if (!checkReadRef(ctx)) return undefined;
+    if (!checkReadRef(ctx)) return handoff();
     const runtimeInfo = runtimeFor(ctx);
     const messages = sessionMessages(ctx);
 
@@ -487,13 +497,13 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
           "info",
         );
       }
-      return undefined;
+      return handoff();
     }
 
     // Case B: One atomic batch fold frees real headroom below the ceiling.
     const folded = active.forceBatchFold(messages, runtimeInfo);
     if (!folded.didFlush || !folded.checkpoint) {
-      return undefined;
+      return handoff();
     }
 
     pendingFlushForMeter = true;
