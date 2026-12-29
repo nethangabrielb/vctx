@@ -1,6 +1,6 @@
 {
   "name": "pi-vctx",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "description": "Virtual memory for Pi and Oh My Pi, with a standalone TypeScript core.",
   "keywords": [
     "pi-package",
