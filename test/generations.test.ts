@@ -6,6 +6,7 @@ import { after, describe, it } from "node:test";
 import { GenerationalEngine } from "../packages/core/generations.ts";
 import type { RuntimeContextInfo, VctxMessageLike } from "../packages/core/types.ts";
 import { dataNames, describeOmpCall, helperSignatures } from "../packages/omp-vctx/omp-capsule.ts";
+import { describePiCall } from "../packages/pi-vctx/pi-capsule.ts";
 
 type Msg = VctxMessageLike & Record<string, unknown>;
 const root = mkdtempSync(path.join(tmpdir(), "vctx-gen-"));
@@ -235,5 +236,95 @@ const url = 'https://x.dev/?a=b';`;
   it("reports what a cell did", () => {
     const result = { role: "toolResult", details: { cells: [{ statusEvents: [{ op: "run", cmd: "npm test", code: 1 }, { op: "read", path: "src/a.ts" }, { op: "edit", chars: 3 }] }] } };
     assert.equal(describeOmpCall({ name: "eval", arguments: { code: "" } }, result as VctxMessageLike), "$ npm test (1); edit; read src/a.ts");
+  });
+});
+
+describe("Pi capsule details (codemode and nested calls)", () => {
+  it("formats nestedCalls from a codemode result and drops the redundant codemode title", () => {
+    const e = new GenerationalEngine({ sessionId: `s${++session}`, storageRoot: root }, describePiCall);
+    const big = "script output line\n".repeat(120);
+    const code = "const a = await tools.read({ path: 'src/a.ts' }); // " + "x".repeat(300);
+    const codemodeTurn: Msg[] = [
+      {
+        role: "assistant",
+        timestamp: 100,
+        content: [{ type: "toolCall", id: "cm_1", name: "codemode", arguments: { code } }],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "cm_1",
+        toolName: "codemode",
+        isError: false,
+        timestamp: 101,
+        content: [{ type: "text", text: `Script completed\nWall time 0.2 seconds\nOutput:\n${big}` }],
+        nestedCalls: {
+          complete: true,
+          calls: [
+            { id: "cm_1/1", name: "read", arguments: { path: "src/a.ts" }, status: "ok" },
+            { id: "cm_1/2", name: "read", arguments: { path: "/home/developer/projects/monorepo/packages/deeply/nested/config.ts" }, status: "ok" },
+            { id: "cm_1/3", name: "grep", arguments: { pattern: "registerVctx", path: "packages" }, status: "ok" },
+            { id: "cm_1/4", name: "bash", arguments: { command: "npm test" }, status: "error", error: "exit 1" },
+            { id: "cm_1/5", name: "edit", arguments: { path: "src/a.ts" }, status: "ok" },
+          ],
+        },
+      },
+    ];
+    const all = [user(1), ...codemodeTurn, ...Array.from({ length: 20 }, (_, i) => turn(i + 2)).flat()];
+    const text = capsule(e.forceBatchFold(all, runtime).messages);
+    assert.doesNotMatch(text, /codemode: codemode/);
+    assert.match(text, /#obs_001 codemode: grep "registerVctx" packages; \$ npm test \(error\); read src\/a\.ts, …\S*nested\/config\.ts; edit src\/a\.ts \|/);
+    const restored = e.pageInAndPin("obs_001");
+    assert.equal(restored.found, true);
+    assert.ok(restored.text.includes("tools.read({ path: 'src/a.ts' })"));
+    assert.ok(restored.text.includes("script output line"));
+  });
+
+  it("omits redundant tool: tool title when a codemode script makes no nested calls", () => {
+    const e = new GenerationalEngine({ sessionId: `s${++session}`, storageRoot: root }, describePiCall);
+    const all = [
+      user(1),
+      { role: "assistant", timestamp: 100, content: [{ type: "toolCall", id: "cm_pure", name: "codemode", arguments: { code: "return 42; // " + "x".repeat(300) } }] } as Msg,
+      { role: "toolResult", toolCallId: "cm_pure", toolName: "codemode", isError: false, timestamp: 101, content: [{ type: "text", text: "Script completed\nOutput:\n42" }] } as Msg,
+      ...Array.from({ length: 20 }, (_, i) => turn(i + 2)).flat(),
+    ];
+    const text = capsule(e.forceBatchFold(all, runtime).messages);
+    assert.doesNotMatch(text, /codemode: codemode/);
+    assert.match(text, /#obs_001 codemode => Script completed/);
+  });
+
+  it("handles omitted arguments, unfinished calls, dropped calls, models.* calls, and non-codemode tools", () => {
+    const omitted = {
+      role: "toolResult",
+      nestedCalls: {
+        complete: false,
+        calls: [
+          { id: "c/1", name: "write", argumentsBytes: 12_288, status: "ok" },
+          { id: "c/2", name: "read", arguments: { path: "missing.ts" }, status: "error" },
+          { id: "c/3", name: "bash", arguments: { command: "sleep 60" }, status: "unfinished" },
+          { id: "c/4", name: "fetch_doc", arguments: { url: "https://example.com/docs/api?token=secret#top" }, status: "ok" },
+        ],
+      },
+      details: {
+        calls: [
+          { id: "c/models.classify/1", name: "models.classify", args: "typesafe/jev-latest", status: "ok" },
+        ],
+      },
+    };
+    assert.equal(
+      describePiCall({ name: "codemode", arguments: { code: "" } }, omitted as VctxMessageLike),
+      "write (12.0KB args); read missing.ts (error); $ sleep 60 (unfinished); fetch_doc https://example.com/docs/api; models.classify typesafe/jev-latest",
+    );
+
+    const dropped = {
+      role: "toolResult",
+      nestedCalls: {
+        complete: false,
+        calls: [{ id: "c/1", name: "read", arguments: { path: "src/a.ts" }, status: "ok" }],
+      },
+    };
+    assert.equal(
+      describePiCall({ name: "custom_orchestrator", arguments: {} }, dropped as VctxMessageLike),
+      "read src/a.ts; +more calls",
+    );
   });
 });

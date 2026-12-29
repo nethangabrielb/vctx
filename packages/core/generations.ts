@@ -423,7 +423,10 @@ export class GenerationalEngine implements ContextEngine {
       ? blocksOf(result).filter((b) => b.type === "image" && typeof b.data === "string").map((b) => ({ data: b.data as string, mimeType: String(b.mimeType ?? "image/png") }))
       : [];
     const { title: ownTitle } = call.arguments;
-    const title = (typeof ownTitle === "string" && ownTitle) || call.intent || extractArtifactInfo(call.name, call.arguments).summaryTarget;
+    const summaryTarget = extractArtifactInfo(call.name, call.arguments).summaryTarget;
+    const fallbackTarget = call.name.length <= 60 ? call.name : `${call.name.slice(0, 57)}...`;
+    const explicitTitle = (typeof ownTitle === "string" && ownTitle) || call.intent;
+    const title = explicitTitle || (summaryTarget !== fallbackTarget ? summaryTarget : undefined);
     const trail = this.describe(call, result);
     const args = typeof call.arguments.code === "string" ? call.arguments.code : JSON.stringify(call.arguments);
     // An outdated plan beside the current one could be followed by mistake.
@@ -431,8 +434,10 @@ export class GenerationalEngine implements ContextEngine {
     const limit = result?.isError || isLatestState ? INLINE_ERROR_CHARS : outdated ? 0 : INLINE_CHARS;
     const fits = output.length <= limit;
     const needsRef = !fits || images.length > 0 || args.length > HIDDEN_CODE_CHARS;
-    const parts = [`${needsRef ? `#${refId} ` : ""}${call.name}: ${title}`];
-    if (trail) parts.push(trail);
+    const prefix = `${needsRef ? `#${refId} ` : ""}${call.name}`;
+    const headline = title ?? trail;
+    const parts = [headline ? `${prefix}: ${headline}` : prefix];
+    if (title && trail) parts.push(trail);
     if (!fits) parts.push(`${countLines(output)} lines, ${formatByteSize(Buffer.byteLength(output))}`);
     if (images.length > 0) parts.push(`${images.length} image${images.length === 1 ? "" : "s"}: ${refId}*.${extensionOf(images[0]!.mimeType)}`);
     let line = parts.join(" | ");
