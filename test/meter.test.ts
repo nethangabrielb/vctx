@@ -3,7 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, wr
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { OwnCacheMeter, providerPromptTokens, ProviderUsageMeter } from "../packages/core/meter.ts";
+import {
+  OwnCacheMeter,
+  providerPromptTokens,
+  ProviderUsageMeter,
+  wasWarmBeforeFlush,
+} from "../packages/core/meter.ts";
 
 describe("Own-cache LCP accounting meter", () => {
   it("reports near-100% prefix retention on normal turns and captures flush drops", () => {
@@ -156,5 +161,63 @@ describe("Own-cache LCP accounting meter", () => {
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("ProviderUsageMeter flush-recompute self-calibration", () => {
+  it("stays at 0 for true prefix-caching providers and calibrates to ~1 for endpoint-only caches", () => {
+    const prefixMeter = new ProviderUsageMeter();
+    // True prefix cache: 300k frozen prefix + 15k system stay cached; only 30k tail misses.
+    const rPrefix = prefixMeter.observeFlushRecompute(
+      { input: 30_000, cacheRead: 315_000, cacheWrite: 0 },
+      { frozenPrefixTokens: 300_000, expectedTailTokens: 30_000, wasWarmBeforeFlush: true },
+    );
+    assert.equal(rPrefix, 0);
+    assert.equal(prefixMeter.getFlushPrefixMissRatio(), 0);
+
+    // Endpoint-only proxy (e.g. GitHub Copilot): cache drops back to 15k system prompt;
+    // all 300k frozen prefix + 30k tail miss.
+    const endpointMeter = new ProviderUsageMeter();
+    const rEndpoint = endpointMeter.observeFlushRecompute(
+      { input: 330_000, cacheRead: 15_000, cacheWrite: 0 },
+      { frozenPrefixTokens: 300_000, expectedTailTokens: 30_000, wasWarmBeforeFlush: true },
+    );
+    assert.equal(rEndpoint, 1);
+    assert.equal(endpointMeter.getFlushPrefixMissRatio(), 1);
+
+    // If a subsequent flush starts getting real prefix hits, EMA decays back down.
+    const decayed = endpointMeter.observeFlushRecompute(
+      { input: 30_000, cacheRead: 315_000, cacheWrite: 0 },
+      { frozenPrefixTokens: 300_000, expectedTailTokens: 30_000, wasWarmBeforeFlush: true },
+    );
+    assert.ok(decayed !== undefined && decayed < 0.35, `expected decay below 0.35, got ${decayed}`);
+
+    endpointMeter.resetFlushPrefixCalibration();
+    assert.equal(endpointMeter.getFlushPrefixMissRatio(), 0);
+  });
+
+  it("ignores first-flush small prefixes and cold idle-TTL turns", () => {
+    const meter = new ProviderUsageMeter();
+    // gen_001 has no substantial frozen prefix yet (< 4,096 tokens): do not calibrate.
+    assert.equal(
+      meter.observeFlushRecompute(
+        { input: 40_000, cacheRead: 15_000, cacheWrite: 0 },
+        { frozenPrefixTokens: 1_500, expectedTailTokens: 30_000, wasWarmBeforeFlush: true },
+      ),
+      undefined,
+    );
+    assert.equal(meter.getFlushPrefixMissRatio(), 0);
+
+    // Cold prior turn (e.g. idle >5m cache TTL expiry): do not misclassify as endpoint-only.
+    assert.equal(wasWarmBeforeFlush(0.05, 10), false);
+    assert.equal(wasWarmBeforeFlush(0.95, 10), true);
+    assert.equal(
+      meter.observeFlushRecompute(
+        { input: 345_000, cacheRead: 0, cacheWrite: 0 },
+        { frozenPrefixTokens: 300_000, expectedTailTokens: 30_000, wasWarmBeforeFlush: false },
+      ),
+      undefined,
+    );
+    assert.equal(meter.getFlushPrefixMissRatio(), 0);
   });
 });

@@ -144,6 +144,12 @@ export interface RuntimeContextInfo {
   charsPerToken?: number;
   /** True when the active model reports non-zero API billing rates (distinguishes LAN proxies from free local rigs). */
   hasModelCost?: boolean;
+  /**
+   * Observed fraction in [0, 1] of the unchanged frozen prefix that still misses cache on a flush.
+   * 0 (default) assumes true mid-conversation prefix caching; 1 models endpoint-only caches that
+   * reprocess the full non-system prompt after any mid-conversation rewrite.
+   */
+  flushPrefixMissRatio?: number;
   allowFlush?: boolean;
 }
 

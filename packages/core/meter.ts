@@ -177,7 +177,19 @@ export function providerPromptTokens(usage: ProviderUsage): number {
   return parts.every((n) => Number.isFinite(n) && n >= 0) ? parts.reduce((sum, n) => sum + n, 0) : 0;
 }
 
+export interface FlushRecomputeExpectation {
+  frozenPrefixTokens: number;
+  expectedTailTokens: number;
+  wasWarmBeforeFlush: boolean;
+}
+
+const MIN_CALIBRATION_FROZEN_PREFIX_TOKENS = 4_096;
+const MIN_WARM_HIT_RATE_BEFORE_FLUSH = 0.5;
+
 export class ProviderUsageMeter extends CacheMeter {
+  private flushPrefixMissRatio = 0;
+  private flushMissSamples = 0;
+
   restoreUsage(usage: ProviderUsage): void {
     const prompt = providerPromptTokens(usage);
     if (prompt > 0) this.accumulate(prompt, usage.cacheRead);
@@ -190,6 +202,54 @@ export class ProviderUsageMeter extends CacheMeter {
       source: "provider", cacheWriteTokens: usage.cacheWrite,
     });
   }
+
+  /**
+   * Calibrates what fraction of the unchanged frozen prefix actually missed cache after a flush.
+   * Providers with true mid-conversation prefix caching keep this near 0; endpoint-only proxies
+   * (e.g. GitHub Copilot) drop back to the system prompt on mid-conversation rewrites, driving
+   * this toward 1 so subsequent flushes wait for proportionally larger batches.
+   */
+  observeFlushRecompute(
+    usage: ProviderUsage,
+    expectation: FlushRecomputeExpectation,
+  ): number | undefined {
+    const prompt = providerPromptTokens(usage);
+    if (!(prompt > 0)) return undefined;
+    if (!expectation.wasWarmBeforeFlush) return undefined;
+    const frozen = expectation.frozenPrefixTokens;
+    if (!Number.isFinite(frozen) || frozen < MIN_CALIBRATION_FROZEN_PREFIX_TOKENS) {
+      return undefined;
+    }
+    const tail =
+      Number.isFinite(expectation.expectedTailTokens) && expectation.expectedTailTokens > 0
+        ? expectation.expectedTailTokens
+        : 0;
+    const actualMissed = Math.max(0, prompt - usage.cacheRead);
+    const excessMiss = Math.max(0, actualMissed - tail);
+    const sample = Math.max(0, Math.min(1, excessMiss / frozen));
+    this.flushPrefixMissRatio =
+      this.flushMissSamples === 0 ? sample : this.flushPrefixMissRatio * 0.3 + sample * 0.7;
+    this.flushMissSamples += 1;
+    return this.flushPrefixMissRatio;
+  }
+
+  getFlushPrefixMissRatio(): number {
+    return this.flushPrefixMissRatio;
+  }
+
+  resetFlushPrefixCalibration(): void {
+    this.flushPrefixMissRatio = 0;
+    this.flushMissSamples = 0;
+  }
+
+  override reset(): void {
+    super.reset();
+    this.resetFlushPrefixCalibration();
+  }
+}
+
+export function wasWarmBeforeFlush(lastTurnHitRate: number, turnCount: number): boolean {
+  return turnCount >= 1 && lastTurnHitRate >= MIN_WARM_HIT_RATE_BEFORE_FLUSH;
 }
 
 /**

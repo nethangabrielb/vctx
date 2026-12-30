@@ -6,6 +6,7 @@ import { Type } from "typebox";
 import {
   CheckpointLog,
   computeAdaptiveMinBatchTokens,
+  computeFrozenPrefixTokens,
   DEFAULT_ENGINE_SETTINGS,
   detectGateMode,
   estimateMessageTokens,
@@ -16,10 +17,12 @@ import {
   sanitizeSessionId,
   VirtualContextEngine,
   VirtualContextStore,
+  wasWarmBeforeFlush,
   type AnyCheckpoint,
   type CallDescriber,
   type ContextEngine,
   type EngineConfigInput,
+  type FlushRecomputeExpectation,
   type GateDecisionReason,
   type RuntimeContextInfo,
   type VctxMessageLike,
@@ -161,6 +164,7 @@ function buildRuntimeInfo(
   ctx: ExtensionContext,
   charsPerToken = 4,
   omp?: OmpRuntime,
+  flushPrefixMissRatio = 0,
 ): RuntimeContextInfo {
   const model = ctx.model;
   const pricing = deriveModelCachePricing(ctx.model?.cost);
@@ -180,6 +184,7 @@ function buildRuntimeInfo(
       ? undefined
       : computeAdaptiveMinBatchTokens(effectiveContextWindow, DEFAULT_ENGINE_SETTINGS.minBatchTokens),
     charsPerToken,
+    flushPrefixMissRatio,
   };
 }
 
@@ -244,6 +249,7 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
   let checkpointLog = new CheckpointLog();
   let meter: ProviderUsageMeter | undefined;
   let pendingFlushForMeter = false;
+  let pendingFlushExpectation: Omit<FlushRecomputeExpectation, "wasWarmBeforeFlush"> | undefined;
   let committedAnthropicPin: { modelKey: string; pin: AnthropicCapsulePin } | undefined;
   let pendingAnthropicPin: { modelKey: string; pin: AnthropicCapsulePin } | undefined;
   let observedCharsPerToken = 4;
@@ -259,7 +265,8 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
     pendingAnthropicPin = undefined;
   };
 
-  const runtimeFor = (ctx: ExtensionContext) => buildRuntimeInfo(pi, ctx, observedCharsPerToken, omp);
+  const runtimeFor = (ctx: ExtensionContext) =>
+    buildRuntimeInfo(pi, ctx, observedCharsPerToken, omp, meter?.getFlushPrefixMissRatio() ?? 0);
   const sessionMessages = (ctx: ExtensionContext): readonly VctxMessageLike[] => {
     if (!omp) return ctx.sessionManager.buildSessionProjection().messages;
     const manager = ctx.sessionManager as unknown as {
@@ -329,6 +336,7 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
       safeRoot: engine.store.storageRoot,
     });
     pendingFlushForMeter = false;
+    pendingFlushExpectation = undefined;
     resetAnthropicPin();
     observedCharsPerToken = 4;
     lastProjectedEquivChars = 0;
@@ -401,6 +409,8 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
     if (pendingAnthropicPin && pendingAnthropicPin.modelKey !== mk) {
       pendingAnthropicPin = undefined;
     }
+    meter?.resetFlushPrefixCalibration();
+    pendingFlushExpectation = undefined;
     updateStatusBar(ctx);
   });
 
@@ -432,8 +442,9 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
       lastProjectedEquivChars = 0;
       return undefined;
     }
+    const runtime = runtimeFor(ctx);
     const projected = active.projectMessages(event.messages, {
-      ...runtimeFor(ctx),
+      ...runtime,
       allowFlush: readRefActive,
     });
 
@@ -445,6 +456,16 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
 
     if (projected.didFlush && projected.checkpoint) {
       pendingFlushForMeter = true;
+      const decision = projected.gateDecision;
+      pendingFlushExpectation = {
+        frozenPrefixTokens: computeFrozenPrefixTokens(
+          decision.totalTokens,
+          runtime.systemPromptTokens ?? 0,
+          decision.coldTokensB,
+          decision.suffixTokensS,
+        ),
+        expectedTailTokens: decision.suffixTokensS,
+      };
       saveCheckpoint(projected.checkpoint);
       updateStatusBar(ctx);
       if (ctx.hasUI) {
@@ -497,6 +518,13 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
       pendingAnthropicPin = undefined;
     }
     const stats = active.getStats();
+    const priorMeterStats = meter!.getStats();
+    if (pendingFlushForMeter && pendingFlushExpectation) {
+      meter!.observeFlushRecompute(msg.usage, {
+        ...pendingFlushExpectation,
+        wasWarmBeforeFlush: wasWarmBeforeFlush(priorMeterStats.lastTurnHitRate, priorMeterStats.turns),
+      });
+    }
     try {
       meter!.recordUsage(msg.usage, {
         didFlush: pendingFlushForMeter,
@@ -509,6 +537,7 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
       // Metrics persistence must not interrupt a response or calibration.
     }
     pendingFlushForMeter = false;
+    pendingFlushExpectation = undefined;
     updateStatusBar(ctx);
 
     if (lastProjectedEquivChars >= 4_000 && actualInputTokens >= 1_000) {
