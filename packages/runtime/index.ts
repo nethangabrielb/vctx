@@ -24,6 +24,11 @@ import {
   type RuntimeContextInfo,
   type VctxMessageLike,
 } from "../core/index.ts";
+import {
+  isAnthropicCapsulePinEnabled,
+  pinAnthropicFrozenCapsule,
+  type AnthropicCapsulePin,
+} from "./anthropic-cache.ts";
 import { foldNotice, statusDetails, statusLine } from "./presentation.ts";
 import { projectCompactionPreparation, type CompactionPreparationLike } from "./compaction.ts";
 import {
@@ -204,6 +209,14 @@ function lastPiCompaction(ctx: ExtensionContext) {
   }
 }
 
+export {
+  isAnthropicCapsulePinEnabled,
+  pinAnthropicFrozenCapsule,
+  type AnthropicCacheControl,
+  type AnthropicCapsulePin,
+  type PinAnthropicCapsuleResult,
+} from "./anthropic-cache.ts";
+
 export function formatFlushReason(reason: GateDecisionReason): string {
   switch (reason) {
     case "break_even":
@@ -231,6 +244,7 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
   let checkpointLog = new CheckpointLog();
   let meter: ProviderUsageMeter | undefined;
   let pendingFlushForMeter = false;
+  let lastAnthropicPin: AnthropicCapsulePin | undefined;
   let observedCharsPerToken = 4;
   let lastProjectedEquivChars = 0;
 
@@ -304,6 +318,7 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
       safeRoot: engine.store.storageRoot,
     });
     pendingFlushForMeter = false;
+    lastAnthropicPin = undefined;
     observedCharsPerToken = 4;
     lastProjectedEquivChars = 0;
 
@@ -422,6 +437,14 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
   // Pi's plain context hook omits mid-conversation system messages. OMP only emits context.
   if (omp) pi.on("context", project);
   else pi.on("context_with_system", project);
+
+  pi.on("before_provider_request", (event, ctx) => {
+    if (ctx.model?.api !== "anthropic-messages") return;
+    if (!isAnthropicCapsulePinEnabled()) return;
+    const res = pinAnthropicFrozenCapsule(event.payload, lastAnthropicPin);
+    lastAnthropicPin = res.nextPin;
+    if (res.pinned) return res.payload;
+  });
 
   pi.on("message_end", (event, ctx) => {
     const msg = event.message;
