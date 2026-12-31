@@ -212,7 +212,7 @@ describe("Dual-mode break-even and local high-water gate", () => {
     assert.equal(localSmall.reason, "local_high_water");
   });
 
-  it("widens API break-even threshold proportionally when flushPrefixMissRatio > 0", () => {
+  it("computes effective recompute tokens cleanly without altering legacy evaluateGate", () => {
     // 400k total = 15k system + 295k frozen prefix + 50k cold B + 40k tail S.
     assert.equal(computeFrozenPrefixTokens(400_000, 15_000, 50_000, 40_000), 295_000);
     assert.equal(
@@ -229,14 +229,22 @@ describe("Dual-mode break-even and local high-water gate", () => {
       }),
       335_000,
     );
+    assert.equal(
+      computeEffectiveRecomputeTokens(40_000, 50_000, 400_000, {
+        systemPromptTokens: 15_000,
+        flushPrefixMissRatio: 0.5,
+      }),
+      187_500,
+    );
 
+    // Legacy evaluateGate leaves suffixTokensS unscaled (self-calibration is scoped to GenerationalEngine).
     const common = {
       coldTokensB: 50_000,
       suffixTokensS: 40_000,
       totalTokens: 400_000,
       config: DEFAULT_ENGINE_SETTINGS,
     };
-    const prefixCached = evaluateGate({
+    const legacyA = evaluateGate({
       ...common,
       runtime: {
         contextWindow: 1_000_000,
@@ -246,7 +254,7 @@ describe("Dual-mode break-even and local high-water gate", () => {
         flushPrefixMissRatio: 0,
       },
     });
-    const endpointOnly = evaluateGate({
+    const legacyB = evaluateGate({
       ...common,
       runtime: {
         contextWindow: 1_000_000,
@@ -256,11 +264,8 @@ describe("Dual-mode break-even and local high-water gate", () => {
         flushPrefixMissRatio: 1,
       },
     });
-    assert.equal(prefixCached.shouldFlush, true);
-    assert.equal(prefixCached.reason, "break_even");
-    assert.equal(endpointOnly.shouldFlush, false);
-    assert.equal(endpointOnly.reason, "not_profitable");
-    assert.equal(endpointOnly.suffixTokensS, 40_000, "suffixTokensS retains unscaled rewritten tail");
-    assert.ok(endpointOnly.recomputePenalty > prefixCached.recomputePenalty * 8);
+    assert.equal(legacyA.shouldFlush, true);
+    assert.equal(legacyB.shouldFlush, true);
+    assert.equal(legacyA.recomputePenalty, legacyB.recomputePenalty);
   });
 });

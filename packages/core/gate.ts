@@ -449,19 +449,13 @@ export function evaluateGate(input: EvaluateGateInput): GateDecision {
         ? input.runtime.cachePriceRatio
         : input.config.cachePriceRatio,
   };
-  const effectiveSuffix = computeEffectiveRecomputeTokens(
-    input.suffixTokensS,
-    input.coldTokensB,
-    input.totalTokens,
-    input.runtime,
-  );
   const decision = shouldFlushApi(
     input.coldTokensB,
-    effectiveSuffix,
+    input.suffixTokensS,
     input.totalTokens,
     input.runtime.contextWindow,
     effectiveApiConfig,
     input.runtime.cacheWriteMultiplier ?? 1.0,
   );
-  return { ...decision, suffixTokensS: input.suffixTokensS };
+  return decision;
 }

@@ -1222,4 +1222,145 @@ describe("extension integration hooks (read_ref, compaction, rehydration, calibr
       rmSync(cwd, { recursive: true, force: true });
     }
   });
+
+  it("preserves metrics and skips flush calibration across flush -> aborted -> retry and billed aborts", () => {
+    withEnv(
+      {
+        VCTX_CACHE_PRICE_RATIO: undefined,
+        VCTX_HOT_WINDOW: undefined,
+        VCTX_MIN_BATCH_TOKENS: undefined,
+        VCTX_EXPECTED_FUTURE_TURNS: undefined,
+      },
+      () => {
+        const runScenario = (mode: "normal" | "aborted-retry" | "billed-abort") => {
+          const tempDir = mkdtempSync(path.join(tmpdir(), `pi-vctx-ext-abort-${mode}-`));
+          try {
+            const sessionId = `abort-calib-${mode}`;
+            const harness = createMockHarness({
+              cwd: tempDir,
+              sessionId,
+              hasUI: false,
+              contextWindow: 200_000,
+              cost: { input: 8, cacheRead: 0.4, cacheWrite: 0 },
+            });
+
+            // Large leading user prompt so frozenPrefixTokens comfortably exceeds 16_384.
+            const bigSpec = "specification requirement detail line\n".repeat(2_200);
+            const messages: Array<Record<string, unknown>> = [
+              { role: "system", content: "Leading system prompt" },
+              { role: "user", content: [{ type: "text", text: bigSpec }] },
+            ];
+            const addTurns = (from: number, to: number, linesPerTool: number) => {
+              for (let i = from; i <= to; i++) {
+                const id = `tc_${i}`;
+                const text = Array.from({ length: linesPerTool }, (_, k) => `turn ${i} line ${k}: ${"x".repeat(60)}`).join("\n");
+                harness.emit("tool_result", {
+                  toolCallId: id,
+                  toolName: "read",
+                  input: { path: `src/f${i}.ts` },
+                  content: [{ type: "text", text }],
+                  isError: false,
+                });
+                messages.push(
+                  {
+                    role: "assistant",
+                    content: [{ type: "toolCall", id, name: "read", arguments: { path: `src/f${i}.ts` } }],
+                    timestamp: i * 10,
+                  },
+                  {
+                    role: "toolResult",
+                    toolCallId: id,
+                    toolName: "read",
+                    isError: false,
+                    content: [{ type: "text", text }],
+                    timestamp: i * 10 + 1,
+                  },
+                );
+              }
+            };
+
+            // Turn before flush: establish warm live epoch.
+            addTurns(1, 5, 60);
+            harness.emit("context_with_system", { messages: messages.slice() });
+            harness.emit("message_end", {
+              message: {
+                role: "assistant",
+                stopReason: "stop",
+                usage: { input: 2_000, cacheRead: 38_000, cacheWrite: 0 },
+              },
+            });
+
+            // Trigger flush #1 with large cold payload and small hot tail so break-even clears cleanly.
+            addTurns(6, 16, 220);
+            addTurns(17, 24, 30);
+            const flush1 = harness.emit("context_with_system", { messages: messages.slice() });
+            assert.ok(flush1, `${mode}: expected flush #1 to fire`);
+
+            const missUsage = { input: 52_000, cacheRead: 1_500, cacheWrite: 0 };
+            if (mode === "normal") {
+              harness.emit("message_end", {
+                message: { role: "assistant", stopReason: "stop", usage: missUsage },
+              });
+            } else if (mode === "aborted-retry") {
+              // 0-token aborted attempt after flush, followed by Pi re-projecting and retrying.
+              harness.emit("message_end", {
+                message: {
+                  role: "assistant",
+                  stopReason: "aborted",
+                  usage: { input: 0, cacheRead: 0, cacheWrite: 0 },
+                },
+              });
+              harness.emit("context_with_system", { messages: messages.slice() });
+              harness.emit("message_end", {
+                message: { role: "assistant", stopReason: "stop", usage: missUsage },
+              });
+            } else {
+              // Billed aborted attempt after flush: must still record usage, must not calibrate.
+              harness.emit("message_end", {
+                message: { role: "assistant", stopReason: "aborted", usage: missUsage },
+              });
+            }
+
+            const metricsPath = path.join(suiteAgentDir, "vctx", sessionId, "metrics.jsonl");
+            const rows = readFileSync(metricsPath, "utf8")
+              .trim()
+              .split("\n")
+              .map((line) => JSON.parse(line) as { didFlush: boolean; promptTokens: number });
+
+            // Modest second batch: clears unpenalized break-even (ratio=0), deferred if calibrated (~1).
+            addTurns(25, 33, 140);
+            addTurns(34, 41, 20);
+            const flush2 = harness.emit("context_with_system", { messages: messages.slice() });
+            const checkpointsAfter = harness.appendedEntries.length;
+
+            return { rows, checkpointsAfter, flush2Projected: Boolean(flush2) };
+          } finally {
+            rmSync(tempDir, { recursive: true, force: true });
+          }
+        };
+
+        const normal = runScenario("normal");
+        const abortedRetry = runScenario("aborted-retry");
+        const billedAbort = runScenario("billed-abort");
+
+        // Existing metrics behavior preserved in all three cases: 2 rows, row 2 has didFlush=true.
+        for (const [label, res] of [
+          ["normal", normal],
+          ["aborted-retry", abortedRetry],
+          ["billed-abort", billedAbort],
+        ] as const) {
+          assert.equal(res.rows.length, 2, `${label}: expected warm turn + flush turn recorded`);
+          assert.equal(res.rows[0]!.didFlush, false, `${label}: warm turn should have didFlush=false`);
+          assert.equal(res.rows[1]!.didFlush, true, `${label}: flush turn should record didFlush=true`);
+          assert.equal(res.rows[1]!.promptTokens, 53_500, `${label}: expected billed prompt tokens recorded`);
+        }
+
+        // Normal miss calibrates flushPrefixMissRatio upward and defers the modest 2nd flush;
+        // aborted-retry and billed-abort skip calibration so the 2nd flush fires as before.
+        assert.equal(normal.checkpointsAfter, 1, "calibrated normal miss should defer modest 2nd flush");
+        assert.equal(abortedRetry.checkpointsAfter, 2, "aborted-retry must skip calibration");
+        assert.equal(billedAbort.checkpointsAfter, 2, "billed-abort must skip calibration");
+      },
+    );
+  });
 });
