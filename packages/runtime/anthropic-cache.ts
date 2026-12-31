@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 /**
  * Places a 4th Anthropic prompt-caching breakpoint on the last frozen VCTX
  * `gen_###` capsule in `anthropic-messages` payloads.
@@ -17,7 +19,7 @@
 const ANTHROPIC_MAX_BREAKPOINTS = 4;
 const ANTHROPIC_SAFE_LOOKBACK_STEP = 18;
 const VCTX_GEN_TOOL_ID_RE = /^vctx_(gen_\d+)_\d+$/;
-const VCTX_GEN_TEXT_RE = /^\[(gen_\d+):/;
+const VCTX_GEN_TEXT_RE = /^\[(gen_\d+)(?::|, continued\])/;
 
 export interface AnthropicCacheControl {
   type: "ephemeral";
@@ -26,13 +28,16 @@ export interface AnthropicCacheControl {
 
 export interface AnthropicCapsulePin {
   genId: string;
+  toolUseId?: string;
   absBlock: number;
+  prefixHash?: string;
 }
 
 export interface PinAnthropicCapsuleResult<T> {
   payload: T;
   pinned: boolean;
   nextPin: AnthropicCapsulePin | undefined;
+  reseeded?: boolean;
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -48,9 +53,15 @@ function cloneCacheControl(cc: AnthropicCacheControl): AnthropicCacheControl {
 }
 
 function inspectExistingCacheControl(payload: Record<string, unknown>): {
+  automatic: boolean;
   count: number;
   template: AnthropicCacheControl | undefined;
 } {
+  // Conservatively skip when top-level automatic caching is configured.
+  if (isObjectRecord(payload.cache_control)) {
+    return { automatic: true, count: 0, template: undefined };
+  }
+
   let count = 0;
   let template: AnthropicCacheControl | undefined;
 
@@ -58,7 +69,8 @@ function inspectExistingCacheControl(payload: Record<string, unknown>): {
     if (!isObjectRecord(item)) return;
     if (isCacheControl(item.cache_control)) {
       count += 1;
-      template = item.cache_control;
+      // Prefer the earliest prefix marker (tools/system) so TTL ordering stays non-increasing.
+      if (!template) template = item.cache_control;
     }
   };
 
@@ -74,32 +86,84 @@ function inspectExistingCacheControl(payload: Record<string, unknown>): {
       for (const block of msg.content) visit(block);
     }
   }
-  return { count, template };
+  return { automatic: false, count, template };
 }
 
-function extractFrozenCapsuleGenId(block: Record<string, unknown>): string | undefined {
+function extractFrozenCapsule(
+  block: Record<string, unknown>,
+): { genId: string; toolUseId?: string } | undefined {
   if (block.type !== "tool_result") return undefined;
-  if (typeof block.tool_use_id === "string") {
+
+  if (typeof block.tool_use_id === "string" && block.tool_use_id.length > 0) {
     const idMatch = VCTX_GEN_TOOL_ID_RE.exec(block.tool_use_id);
-    if (idMatch?.[1]) return idMatch[1];
+    // Reject non-synthetic tool_use_ids (e.g. an ordinary read_ref call quoting a capsule).
+    if (!idMatch?.[1]) return undefined;
+    return { genId: idMatch[1], toolUseId: block.tool_use_id };
   }
+
+  // Fallback for synthetic ID-less fixtures: recognize both real VCTX header forms.
   if (typeof block.content === "string") {
     const textMatch = VCTX_GEN_TEXT_RE.exec(block.content);
-    if (textMatch?.[1]) return textMatch[1];
+    if (textMatch?.[1]) return { genId: textMatch[1] };
   } else if (Array.isArray(block.content)) {
     for (const part of block.content) {
       if (!isObjectRecord(part) || part.type !== "text" || typeof part.text !== "string") continue;
       const textMatch = VCTX_GEN_TEXT_RE.exec(part.text);
-      if (textMatch?.[1]) return textMatch[1];
+      if (textMatch?.[1]) return { genId: textMatch[1] };
+      break;
     }
   }
   return undefined;
+}
+
+function stripCacheControl(value: unknown): unknown {
+  if (!isObjectRecord(value) || !("cache_control" in value)) return value;
+  const copy: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (k !== "cache_control") copy[k] = v;
+  }
+  return copy;
+}
+
+function stableJson(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    return String(value);
+  }
 }
 
 export function isAnthropicCapsulePinEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env.VCTX_ANTHROPIC_PIN_CAPSULES?.trim().toLowerCase();
   if (!raw) return true;
   return raw !== "0" && raw !== "false" && raw !== "off" && raw !== "no";
+}
+
+interface CapsuleCandidate {
+  msgIdx: number;
+  blockIdx: number;
+  absBlock: number;
+  genId: string;
+  toolUseId?: string;
+  prefixHash: string;
+}
+
+function findPriorAnchor(
+  capsules: readonly CapsuleCandidate[],
+  lastPin: AnthropicCapsulePin,
+): number {
+  const matches: number[] = [];
+  for (let i = 0; i < capsules.length; i++) {
+    const c = capsules[i]!;
+    if (c.absBlock !== lastPin.absBlock) continue;
+    if (lastPin.prefixHash && c.prefixHash !== lastPin.prefixHash) continue;
+    if (lastPin.toolUseId) {
+      if (c.toolUseId === lastPin.toolUseId) matches.push(i);
+    } else if (!c.toolUseId && c.genId === lastPin.genId) {
+      matches.push(i);
+    }
+  }
+  return matches.length === 1 ? matches[0]! : -1;
 }
 
 export function pinAnthropicFrozenCapsule<T>(
@@ -110,26 +174,60 @@ export function pinAnthropicFrozenCapsule<T>(
     return { payload, pinned: false, nextPin: lastPin };
   }
 
-  const { count, template } = inspectExistingCacheControl(payload);
-  // Respect cacheRetention === "none" (count === 0) and never exceed Anthropic's 4-breakpoint limit.
-  if (count === 0 || count >= ANTHROPIC_MAX_BREAKPOINTS || !template) {
+  const { automatic, count, template } = inspectExistingCacheControl(payload);
+  // Respect cacheRetention === "none" (count === 0), automatic mode, and Anthropic's 4-breakpoint limit.
+  if (automatic || count === 0 || count >= ANTHROPIC_MAX_BREAKPOINTS || !template) {
     return { payload, pinned: false, nextPin: lastPin };
   }
 
   const messages = payload.messages as unknown[];
   const lastMsgIdx = messages.length - 1;
-  const capsules: Array<{ msgIdx: number; blockIdx: number; absBlock: number; genId: string }> = [];
+  const capsules: CapsuleCandidate[] = [];
+
+  // Rolling prefix hash (excluding cache_control markers) detects any earlier rewrite/shift.
+  const hasher = createHash("sha256");
+  if (Array.isArray(payload.tools)) {
+    hasher.update("T:");
+    for (const tool of payload.tools) hasher.update(stableJson(stripCacheControl(tool)));
+  }
+  if (Array.isArray(payload.system)) {
+    hasher.update("S:");
+    for (const blk of payload.system) hasher.update(stableJson(stripCacheControl(blk)));
+  } else if (typeof payload.system === "string") {
+    hasher.update("S:");
+    hasher.update(payload.system);
+  }
 
   let absBlock = 0;
   for (let m = 0; m < messages.length; m++) {
     const msg = messages[m];
-    if (!isObjectRecord(msg) || !Array.isArray(msg.content)) continue;
+    if (!isObjectRecord(msg)) continue;
+    hasher.update(`|M${m}:${String(msg.role ?? "")}:`);
+
+    if (typeof msg.content === "string") {
+      hasher.update(msg.content);
+      absBlock += 1;
+      continue;
+    }
+
+    if (!Array.isArray(msg.content)) continue;
     for (let b = 0; b < msg.content.length; b++) {
       const block = msg.content[b];
+      hasher.update(`#B${b}:`);
+      hasher.update(stableJson(stripCacheControl(block)));
+
       if (m < lastMsgIdx && msg.role === "user" && isObjectRecord(block)) {
-        const genId = extractFrozenCapsuleGenId(block);
-        if (genId && !isCacheControl(block.cache_control)) {
-          capsules.push({ msgIdx: m, blockIdx: b, absBlock, genId });
+        const extracted = extractFrozenCapsule(block);
+        if (extracted && !isCacheControl(block.cache_control)) {
+          const prefixHash = hasher.copy().digest("hex").slice(0, 16);
+          capsules.push({
+            msgIdx: m,
+            blockIdx: b,
+            absBlock,
+            genId: extracted.genId,
+            toolUseId: extracted.toolUseId,
+            prefixHash,
+          });
         }
       }
       absBlock += 1;
@@ -140,13 +238,16 @@ export function pinAnthropicFrozenCapsule<T>(
     return { payload, pinned: false, nextPin: undefined };
   }
 
-  let target = capsules[capsules.length - 1]!;
+  const latest = capsules[capsules.length - 1]!;
+  let target = latest;
+  let reseeded = false;
+
   if (lastPin) {
-    const prevIdx = capsules.findIndex((c) => c.genId === lastPin.genId);
+    const prevIdx = findPriorAnchor(capsules, lastPin);
     if (prevIdx >= 0) {
       const prev = capsules[prevIdx]!;
-      if (target.absBlock - prev.absBlock > ANTHROPIC_SAFE_LOOKBACK_STEP) {
-        let stepped = prev;
+      if (latest.absBlock - prev.absBlock > ANTHROPIC_SAFE_LOOKBACK_STEP) {
+        let stepped: CapsuleCandidate | undefined;
         for (let i = prevIdx + 1; i < capsules.length; i++) {
           if (capsules[i]!.absBlock - prev.absBlock <= ANTHROPIC_SAFE_LOOKBACK_STEP) {
             stepped = capsules[i]!;
@@ -154,8 +255,17 @@ export function pinAnthropicFrozenCapsule<T>(
             break;
           }
         }
-        target = stepped;
+        if (stepped) {
+          target = stepped;
+        } else {
+          // No later capsule fits inside the 18-block step; reseed at latest rather than stalling.
+          target = latest;
+          reseeded = true;
+        }
       }
+    } else {
+      // Prior anchor disappeared, shifted, or its preceding prefix changed.
+      reseeded = true;
     }
   }
 
@@ -171,9 +281,16 @@ export function pinAnthropicFrozenCapsule<T>(
   nextMessages[target.msgIdx] = { ...origMsg, content: nextContent };
 
   const nextPayload = { ...payload, messages: nextMessages } as T;
+  const nextPin: AnthropicCapsulePin = {
+    genId: target.genId,
+    ...(target.toolUseId ? { toolUseId: target.toolUseId } : {}),
+    absBlock: target.absBlock,
+    prefixHash: target.prefixHash,
+  };
   return {
     payload: nextPayload,
     pinned: true,
-    nextPin: { genId: target.genId, absBlock: target.absBlock },
+    nextPin,
+    ...(reseeded ? { reseeded: true } : {}),
   };
 }
