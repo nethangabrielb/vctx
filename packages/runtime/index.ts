@@ -24,6 +24,11 @@ import {
   type RuntimeContextInfo,
   type VctxMessageLike,
 } from "../core/index.ts";
+import {
+  isAnthropicCapsulePinEnabled,
+  pinAnthropicFrozenCapsule,
+  type AnthropicCapsulePin,
+} from "./anthropic-cache.ts";
 import { foldNotice, statusDetails, statusLine } from "./presentation.ts";
 import { projectCompactionPreparation, type CompactionPreparationLike } from "./compaction.ts";
 import {
@@ -204,6 +209,14 @@ function lastPiCompaction(ctx: ExtensionContext) {
   }
 }
 
+export {
+  isAnthropicCapsulePinEnabled,
+  pinAnthropicFrozenCapsule,
+  type AnthropicCacheControl,
+  type AnthropicCapsulePin,
+  type PinAnthropicCapsuleResult,
+} from "./anthropic-cache.ts";
+
 export function formatFlushReason(reason: GateDecisionReason): string {
   switch (reason) {
     case "break_even":
@@ -231,8 +244,20 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
   let checkpointLog = new CheckpointLog();
   let meter: ProviderUsageMeter | undefined;
   let pendingFlushForMeter = false;
+  let committedAnthropicPin: { modelKey: string; pin: AnthropicCapsulePin } | undefined;
+  let pendingAnthropicPin: { modelKey: string; pin: AnthropicCapsulePin } | undefined;
   let observedCharsPerToken = 4;
   let lastProjectedEquivChars = 0;
+
+  const anthropicModelKey = (model: ExtensionContext["model"]): string => {
+    if (!model) return "";
+    const baseUrl = (model as { baseUrl?: string }).baseUrl ?? "";
+    return `${model.provider ?? ""}:${model.api ?? ""}:${model.id ?? ""}:${baseUrl}`;
+  };
+  const resetAnthropicPin = (): void => {
+    committedAnthropicPin = undefined;
+    pendingAnthropicPin = undefined;
+  };
 
   const runtimeFor = (ctx: ExtensionContext) => buildRuntimeInfo(pi, ctx, observedCharsPerToken, omp);
   const sessionMessages = (ctx: ExtensionContext): readonly VctxMessageLike[] => {
@@ -304,6 +329,7 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
       safeRoot: engine.store.storageRoot,
     });
     pendingFlushForMeter = false;
+    resetAnthropicPin();
     observedCharsPerToken = 4;
     lastProjectedEquivChars = 0;
 
@@ -363,7 +389,20 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
     rehydrateFromSession(ctx, false);
   });
 
-  pi.on("model_select", (_event, ctx) => updateStatusBar(ctx));
+  pi.on("session_compact", () => {
+    resetAnthropicPin();
+  });
+
+  pi.on("model_select", (_event, ctx) => {
+    const mk = anthropicModelKey(ctx.model);
+    if (committedAnthropicPin && committedAnthropicPin.modelKey !== mk) {
+      committedAnthropicPin = undefined;
+    }
+    if (pendingAnthropicPin && pendingAnthropicPin.modelKey !== mk) {
+      pendingAnthropicPin = undefined;
+    }
+    updateStatusBar(ctx);
+  });
 
   pi.on("tool_result", (event, ctx) => {
     const active = ensureEngine(ctx);
@@ -423,13 +462,40 @@ export function registerVctx(pi: ExtensionAPI, omp?: OmpRuntime, describeCall?: 
   if (omp) pi.on("context", project);
   else pi.on("context_with_system", project);
 
+  pi.on("before_provider_request", (event, ctx) => {
+    if (ctx.model?.api !== "anthropic-messages" || !isAnthropicCapsulePinEnabled()) {
+      pendingAnthropicPin = undefined;
+      return;
+    }
+    const mk = anthropicModelKey(ctx.model);
+    const basePin = committedAnthropicPin?.modelKey === mk ? committedAnthropicPin.pin : undefined;
+    const res = pinAnthropicFrozenCapsule(event.payload, basePin);
+    pendingAnthropicPin = res.pinned && res.nextPin ? { modelKey: mk, pin: res.nextPin } : undefined;
+    if (res.pinned) return res.payload;
+  });
+
   pi.on("message_end", (event, ctx) => {
     const msg = event.message;
-    if (msg.role !== "assistant" || !msg.usage) return;
+    if (msg.role !== "assistant") return;
+    const stopReason = (msg as { stopReason?: string }).stopReason;
+    if (stopReason === "error" || stopReason === "aborted") {
+      pendingAnthropicPin = undefined;
+    }
+    if (!msg.usage) return;
     const actualInputTokens = providerPromptTokens(msg.usage);
-    // An aborted attempt with no usage must not consume the pending flush.
-    if (!(actualInputTokens > 0)) return;
+    // An aborted attempt with no usage must not consume the pending flush or advance pin state.
+    if (!(actualInputTokens > 0)) {
+      pendingAnthropicPin = undefined;
+      return;
+    }
     const active = ensureEngine(ctx);
+    if (stopReason !== "error" && stopReason !== "aborted" && pendingAnthropicPin) {
+      const mk = anthropicModelKey(ctx.model);
+      if (!mk || pendingAnthropicPin.modelKey === mk) {
+        committedAnthropicPin = pendingAnthropicPin;
+      }
+      pendingAnthropicPin = undefined;
+    }
     const stats = active.getStats();
     try {
       meter!.recordUsage(msg.usage, {
