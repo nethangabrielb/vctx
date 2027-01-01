@@ -265,6 +265,60 @@ describe("Anthropic 4th cache_control breakpoint for frozen VCTX capsules", () =
     assert.deepEqual(pinnedBlock.cache_control, { type: "ephemeral", ttl: "1h" });
   });
 
+  it("copies the nearest preceding cache_control TTL across mixed tools/system/message markers", () => {
+    // 1h tools + 5m system + 5m tail -> pin must copy 5m (giving 1h, 5m, 5m, 5m, not 1h, 5m, 1h, 5m).
+    const mixedSystemPayload = {
+      model: "claude-sonnet-5.6",
+      tools: [{ name: "read", input_schema: {}, cache_control: { type: "ephemeral", ttl: "1h" } }],
+      system: [{ type: "text", text: "System prompt", cache_control: { type: "ephemeral", ttl: "5m" } }],
+      messages: [
+        ...makeCapsulePair("gen_001"),
+        { role: "user", content: [{ type: "text", text: "tail", cache_control: { type: "ephemeral" } }] },
+      ],
+    };
+    const res1 = pinAnthropicFrozenCapsule(mixedSystemPayload, undefined);
+    assert.equal(res1.pinned, true);
+    assert.deepEqual(
+      (res1.payload.messages[1] as { content: Array<Record<string, unknown>> }).content[0]!.cache_control,
+      { type: "ephemeral", ttl: "5m" },
+    );
+
+    // 1h tools + implicit 5m ({ type: "ephemeral" }) on an earlier message -> pin copies implicit 5m.
+    const earlierMessageMarkerPayload = {
+      model: "claude-sonnet-5.6",
+      tools: [{ name: "read", input_schema: {}, cache_control: { type: "ephemeral", ttl: "1h" } }],
+      system: [{ type: "text", text: "System prompt" }],
+      messages: [
+        { role: "user", content: [{ type: "text", text: "seed", cache_control: { type: "ephemeral" } }] },
+        ...makeCapsulePair("gen_001"),
+        { role: "user", content: [{ type: "text", text: "tail", cache_control: { type: "ephemeral" } }] },
+      ],
+    };
+    const res2 = pinAnthropicFrozenCapsule(earlierMessageMarkerPayload, undefined);
+    assert.equal(res2.pinned, true);
+    assert.deepEqual(
+      (res2.payload.messages[2] as { content: Array<Record<string, unknown>> }).content[0]!.cache_control,
+      { type: "ephemeral" },
+    );
+
+    // No preceding marker before pin, only a 1h tail marker after pin -> pin copies 1h (valid 1h, 1h).
+    const tailOnly1hPayload = {
+      model: "claude-sonnet-5.6",
+      tools: [{ name: "read", input_schema: {} }],
+      system: [{ type: "text", text: "System prompt" }],
+      messages: [
+        ...makeCapsulePair("gen_001"),
+        { role: "user", content: [{ type: "text", text: "tail", cache_control: { type: "ephemeral", ttl: "1h" } }] },
+      ],
+    };
+    const res3 = pinAnthropicFrozenCapsule(tailOnly1hPayload, undefined);
+    assert.equal(res3.pinned, true);
+    assert.deepEqual(
+      (res3.payload.messages[1] as { content: Array<Record<string, unknown>> }).content[0]!.cache_control,
+      { type: "ephemeral", ttl: "1h" },
+    );
+  });
+
   it("advances committed pin only on confirmed reply and resets on compaction or model change", () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vctx-pin-lifecycle-"));
     const prevRoot = process.env.VCTX_STORAGE_ROOT;

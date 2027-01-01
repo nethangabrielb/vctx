@@ -52,41 +52,72 @@ function cloneCacheControl(cc: AnthropicCacheControl): AnthropicCacheControl {
   return cc.ttl !== undefined ? { type: "ephemeral", ttl: cc.ttl } : { type: "ephemeral" };
 }
 
+interface CacheControlMarker {
+  /** Message index in `payload.messages`, or `-1` for `tools` / `system` (which precede all messages). */
+  msgIdx: number;
+  blockIdx: number;
+  control: AnthropicCacheControl;
+}
+
 function inspectExistingCacheControl(payload: Record<string, unknown>): {
   automatic: boolean;
   count: number;
-  template: AnthropicCacheControl | undefined;
+  markers: CacheControlMarker[];
 } {
   // Conservatively skip when top-level automatic caching is configured.
   if (isObjectRecord(payload.cache_control)) {
-    return { automatic: true, count: 0, template: undefined };
+    return { automatic: true, count: 0, markers: [] };
   }
 
-  let count = 0;
-  let template: AnthropicCacheControl | undefined;
+  const markers: CacheControlMarker[] = [];
 
-  const visit = (item: unknown): void => {
+  const visit = (item: unknown, msgIdx: number, blockIdx: number): void => {
     if (!isObjectRecord(item)) return;
     if (isCacheControl(item.cache_control)) {
-      count += 1;
-      // Prefer the earliest prefix marker (tools/system) so TTL ordering stays non-increasing.
-      if (!template) template = item.cache_control;
+      markers.push({ msgIdx, blockIdx, control: item.cache_control });
     }
   };
 
+  // Anthropic evaluates cache prefix in wire order: tools -> system -> messages.
   if (Array.isArray(payload.tools)) {
-    for (const tool of payload.tools) visit(tool);
+    for (const tool of payload.tools) visit(tool, -1, -1);
   }
   if (Array.isArray(payload.system)) {
-    for (const block of payload.system) visit(block);
+    for (const block of payload.system) visit(block, -1, -1);
   }
   if (Array.isArray(payload.messages)) {
-    for (const msg of payload.messages) {
+    for (let m = 0; m < payload.messages.length; m++) {
+      const msg = payload.messages[m];
       if (!isObjectRecord(msg) || !Array.isArray(msg.content)) continue;
-      for (const block of msg.content) visit(block);
+      for (let b = 0; b < msg.content.length; b++) {
+        visit(msg.content[b], m, b);
+      }
     }
   }
-  return { automatic: false, count, template };
+  return { automatic: false, count: markers.length, markers };
+}
+
+function resolvePinTemplate(
+  markers: readonly CacheControlMarker[],
+  targetMsgIdx: number,
+  targetBlockIdx: number,
+): AnthropicCacheControl | undefined {
+  // Copy the nearest marker before the pin so TTL ordering stays monotonically non-increasing
+  // (e.g. 1h tools + 5m system -> 1h, 5m, 5m, 5m instead of 1h, 5m, 1h, 5m).
+  // If no marker precedes the pin, copy the nearest following marker to avoid placing a shorter TTL before it.
+  let nearestBefore: AnthropicCacheControl | undefined;
+  let nearestAfter: AnthropicCacheControl | undefined;
+  for (const marker of markers) {
+    const isBefore =
+      marker.msgIdx < targetMsgIdx ||
+      (marker.msgIdx === targetMsgIdx && marker.blockIdx < targetBlockIdx);
+    if (isBefore) {
+      nearestBefore = marker.control;
+    } else if (!nearestAfter) {
+      nearestAfter = marker.control;
+    }
+  }
+  return nearestBefore ?? nearestAfter;
 }
 
 function extractFrozenCapsule(
@@ -174,9 +205,9 @@ export function pinAnthropicFrozenCapsule<T>(
     return { payload, pinned: false, nextPin: lastPin };
   }
 
-  const { automatic, count, template } = inspectExistingCacheControl(payload);
+  const { automatic, count, markers } = inspectExistingCacheControl(payload);
   // Respect cacheRetention === "none" (count === 0), automatic mode, and Anthropic's 4-breakpoint limit.
-  if (automatic || count === 0 || count >= ANTHROPIC_MAX_BREAKPOINTS || !template) {
+  if (automatic || count === 0 || count >= ANTHROPIC_MAX_BREAKPOINTS) {
     return { payload, pinned: false, nextPin: lastPin };
   }
 
@@ -267,6 +298,11 @@ export function pinAnthropicFrozenCapsule<T>(
       // Prior anchor disappeared, shifted, or its preceding prefix changed.
       reseeded = true;
     }
+  }
+
+  const template = resolvePinTemplate(markers, target.msgIdx, target.blockIdx);
+  if (!template) {
+    return { payload, pinned: false, nextPin: lastPin };
   }
 
   const origMsg = messages[target.msgIdx] as Record<string, unknown>;
