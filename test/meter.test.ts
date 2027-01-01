@@ -3,7 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, wr
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { OwnCacheMeter, providerPromptTokens, ProviderUsageMeter } from "../packages/core/meter.ts";
+import {
+  OwnCacheMeter,
+  providerPromptTokens,
+  ProviderUsageMeter,
+  wasWarmBeforeFlush,
+} from "../packages/core/meter.ts";
 
 describe("Own-cache LCP accounting meter", () => {
   it("reports near-100% prefix retention on normal turns and captures flush drops", () => {
@@ -156,5 +161,160 @@ describe("Own-cache LCP accounting meter", () => {
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("ProviderUsageMeter flush-recompute self-calibration", () => {
+  it("stays at 0 for true prefix-caching providers and calibrates to ~1 for endpoint-only caches", () => {
+    const prefixMeter = new ProviderUsageMeter();
+    // True prefix cache: 300k frozen prefix + 15k system stay cached; only 30k tail misses.
+    const rPrefix = prefixMeter.observeFlushRecompute(
+      { input: 30_000, cacheRead: 315_000, cacheWrite: 0 },
+      {
+        frozenPrefixTokens: 300_000,
+        expectedTailTokens: 30_000,
+        systemPromptTokens: 15_000,
+        wasWarmBeforeFlush: true,
+      },
+    );
+    assert.equal(rPrefix, 0);
+    assert.equal(prefixMeter.getFlushPrefixMissRatio(), 0);
+
+    // Endpoint-only proxy (e.g. GitHub Copilot): cache drops back to 15k system prompt;
+    // all 300k frozen prefix + 30k tail miss.
+    const endpointMeter = new ProviderUsageMeter();
+    const rEndpoint = endpointMeter.observeFlushRecompute(
+      { input: 330_000, cacheRead: 15_000, cacheWrite: 0 },
+      {
+        frozenPrefixTokens: 300_000,
+        expectedTailTokens: 30_000,
+        systemPromptTokens: 15_000,
+        wasWarmBeforeFlush: true,
+      },
+    );
+    assert.equal(rEndpoint, 1);
+    assert.equal(endpointMeter.getFlushPrefixMissRatio(), 1);
+
+    // Prefix-length-weighted decayed average: a larger prefix-cached flush decays the ratio down.
+    const decayed = endpointMeter.observeFlushRecompute(
+      { input: 30_000, cacheRead: 415_000, cacheWrite: 0 },
+      {
+        frozenPrefixTokens: 400_000,
+        expectedTailTokens: 30_000,
+        systemPromptTokens: 15_000,
+        wasWarmBeforeFlush: true,
+      },
+    );
+    assert.ok(decayed !== undefined && decayed < 0.36, `expected decay below 0.36, got ${decayed}`);
+
+    endpointMeter.resetFlushPrefixCalibration();
+    assert.equal(endpointMeter.getFlushPrefixMissRatio(), 0);
+  });
+
+  it("ignores TTL cache expiries (cacheRead=0 or below system floor) and disarms epoch warmth", () => {
+    const meter = new ProviderUsageMeter();
+    // Arm live-epoch warmth on an append-only turn.
+    meter.recordLiveTurn({ input: 2_000, cacheRead: 98_000, cacheWrite: 0 }, 100_000);
+    assert.equal(meter.isWarmInEpoch(), true);
+
+    // Case 1: full cache TTL expiry right between the warm turn and the flush (cacheRead === 0).
+    assert.equal(
+      meter.observeFlushRecompute(
+        { input: 345_000, cacheRead: 0, cacheWrite: 0 },
+        {
+          frozenPrefixTokens: 300_000,
+          expectedTailTokens: 30_000,
+          systemPromptTokens: 15_000,
+          wasWarmBeforeFlush: meter.isWarmInEpoch(),
+        },
+      ),
+      undefined,
+    );
+    assert.equal(meter.getFlushPrefixMissRatio(), 0);
+    assert.equal(meter.isWarmInEpoch(), false, "cold flush must disarm live-epoch warmth");
+
+    // Case 2: shard rotation / partial drop well below system prompt floor (< 0.5 * 15k).
+    meter.recordLiveTurn({ input: 2_000, cacheRead: 98_000, cacheWrite: 0 }, 100_000);
+    assert.equal(
+      meter.observeFlushRecompute(
+        { input: 343_000, cacheRead: 2_000, cacheWrite: 0 },
+        {
+          frozenPrefixTokens: 300_000,
+          expectedTailTokens: 30_000,
+          systemPromptTokens: 15_000,
+          wasWarmBeforeFlush: meter.isWarmInEpoch(),
+        },
+      ),
+      undefined,
+    );
+    assert.equal(meter.getFlushPrefixMissRatio(), 0);
+    assert.equal(meter.isWarmInEpoch(), false);
+  });
+
+  it("ignores small prefixes, applies residual deadband, and weights samples by prefix length", () => {
+    const meter = new ProviderUsageMeter();
+    // Small frozen prefix (< 16,384) with 3k chars/4 estimation error must NOT train.
+    assert.equal(
+      meter.observeFlushRecompute(
+        { input: 33_000, cacheRead: 17_000, cacheWrite: 0 },
+        {
+          frozenPrefixTokens: 5_000,
+          expectedTailTokens: 30_000,
+          systemPromptTokens: 15_000,
+          wasWarmBeforeFlush: true,
+        },
+      ),
+      undefined,
+    );
+    assert.equal(meter.getFlushPrefixMissRatio(), 0);
+
+    // Estimator error within noise deadband (2,500 <= 3,000) maps cleanly to 0 miss.
+    const withinNoise = meter.observeFlushRecompute(
+      { input: 32_500, cacheRead: 62_500, cacheWrite: 0 },
+      {
+        frozenPrefixTokens: 50_000,
+        expectedTailTokens: 30_000,
+        systemPromptTokens: 15_000,
+        wasWarmBeforeFlush: true,
+      },
+    );
+    assert.equal(withinNoise, 0);
+
+    // A large 200k prefix-cached sample outweighs an earlier noisy 20k sample.
+    const weighted = new ProviderUsageMeter();
+    weighted.observeFlushRecompute(
+      { input: 50_000, cacheRead: 15_000, cacheWrite: 0 },
+      {
+        frozenPrefixTokens: 20_000,
+        expectedTailTokens: 30_000,
+        systemPromptTokens: 15_000,
+        wasWarmBeforeFlush: true,
+      },
+    );
+    assert.equal(weighted.getFlushPrefixMissRatio(), 1);
+    const afterBigPrefixHit = weighted.observeFlushRecompute(
+      { input: 30_000, cacheRead: 215_000, cacheWrite: 0 },
+      {
+        frozenPrefixTokens: 200_000,
+        expectedTailTokens: 30_000,
+        systemPromptTokens: 15_000,
+        wasWarmBeforeFlush: true,
+      },
+    );
+    assert.ok(
+      afterBigPrefixHit !== undefined && afterBigPrefixHit < 0.08,
+      `large 200k prefix hit should outweigh decayed 20k sample, got ${afterBigPrefixHit}`,
+    );
+  });
+
+  it("does not arm live-epoch warmth from restored historical usage", () => {
+    const meter = new ProviderUsageMeter();
+    meter.restoreUsage({ input: 1_000, cacheRead: 99_000, cacheWrite: 0 });
+    assert.equal(meter.getStats().turns, 1);
+    assert.equal(wasWarmBeforeFlush(meter.getStats().lastTurnHitRate, meter.getStats().turns), true);
+    assert.equal(meter.isWarmInEpoch(), false, "restoreUsage must not arm live-epoch warmth");
+
+    meter.recordLiveTurn({ input: 1_000, cacheRead: 99_000, cacheWrite: 0 }, 100_000);
+    assert.equal(meter.isWarmInEpoch(), true);
   });
 });

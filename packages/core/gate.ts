@@ -394,6 +394,38 @@ export function computeAdaptiveMinBatchTokens(
   return Math.min(capTokens, Math.max(4_000, scaled));
 }
 
+export function computeFrozenPrefixTokens(
+  totalTokens: number,
+  systemPromptTokens: number,
+  coldTokensB: number,
+  suffixTokensS: number,
+): number {
+  if (!Number.isFinite(totalTokens) || totalTokens <= 0) return 0;
+  const sys = Number.isFinite(systemPromptTokens) && systemPromptTokens > 0 ? systemPromptTokens : 0;
+  const cold = Number.isFinite(coldTokensB) && coldTokensB > 0 ? coldTokensB : 0;
+  const suffix = Number.isFinite(suffixTokensS) && suffixTokensS > 0 ? suffixTokensS : 0;
+  return Math.max(0, totalTokens - sys - cold - suffix);
+}
+
+export function computeEffectiveRecomputeTokens(
+  suffixTokensS: number,
+  coldTokensB: number,
+  totalTokens: number,
+  runtime: Pick<RuntimeContextInfo, "systemPromptTokens" | "flushPrefixMissRatio">,
+): number {
+  const base = Number.isFinite(suffixTokensS) && suffixTokensS > 0 ? suffixTokensS : 0;
+  const rawRatio = runtime.flushPrefixMissRatio ?? 0;
+  if (!Number.isFinite(rawRatio) || rawRatio <= 0) return base;
+  const ratio = Math.min(1, rawRatio);
+  const frozenPrefix = computeFrozenPrefixTokens(
+    totalTokens,
+    runtime.systemPromptTokens ?? 0,
+    coldTokensB,
+    base,
+  );
+  return base + frozenPrefix * ratio;
+}
+
 export function evaluateGate(input: EvaluateGateInput): GateDecision {
   const mode = detectGateMode(input.runtime, input.config.mode);
   const effectiveMinBatchTokens = input.runtime.minBatchTokens ?? input.config.minBatchTokens;
@@ -417,7 +449,7 @@ export function evaluateGate(input: EvaluateGateInput): GateDecision {
         ? input.runtime.cachePriceRatio
         : input.config.cachePriceRatio,
   };
-  return shouldFlushApi(
+  const decision = shouldFlushApi(
     input.coldTokensB,
     input.suffixTokensS,
     input.totalTokens,
@@ -425,4 +457,5 @@ export function evaluateGate(input: EvaluateGateInput): GateDecision {
     effectiveApiConfig,
     input.runtime.cacheWriteMultiplier ?? 1.0,
   );
+  return decision;
 }

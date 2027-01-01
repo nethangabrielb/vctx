@@ -1,6 +1,7 @@
 import { computeHotStartIndex } from "./engine.ts";
 import {
   computeAdaptiveMinBatchTokens,
+  computeEffectiveRecomputeTokens,
   DEFAULT_ENGINE_SETTINGS,
   detectGateMode,
   estimateMessageTokens,
@@ -490,8 +491,9 @@ export class GenerationalEngine implements ContextEngine {
     const w = runtime.cacheWriteMultiplier ?? 1;
     const B = plan?.saved ?? 0;
     const S = plan?.rewritten ?? 0;
+    const effectiveS = computeEffectiveRecomputeTokens(S, B, totalTokens, runtime);
     const rent = (c * B * turnsSinceFlush) / 2;
-    const penalty = (w - c) * S;
+    const penalty = (w - c) * effectiveS;
     const decide = (shouldFlush: boolean, reason: GateDecision["reason"]): GateDecision => ({
       shouldFlush, mode, reason, coldTokensB: B, suffixTokensS: S, totalTokens, contextWindow: window,
       expectedSavings: mode === "api" ? rent : 0, recomputePenalty: mode === "api" ? penalty : 0,

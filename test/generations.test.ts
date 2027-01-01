@@ -327,4 +327,49 @@ describe("Pi capsule details (codemode and nested calls)", () => {
       "read src/a.ts; +more calls",
     );
   });
+
+  it("widens GenerationalEngine break-even penalty when flushPrefixMissRatio is calibrated", () => {
+    const baseRuntime = {
+      ...runtime,
+      contextWindow: 1_000_000,
+      systemPromptTokens: 4_000,
+      cachePriceRatio: 0.05,
+      cacheWriteMultiplier: 1.0,
+    };
+
+    // Build a session with a large immutable frozen prefix (~110k tokens) followed by
+    // 8 compact tail turns so forceBatchFold freezes all 22 big turns into the prefix.
+    const msgs: Msg[] = [];
+    for (let i = 1; i <= 22; i++) {
+      msgs.push(user(i, `context ${i}: ` + "a".repeat(20_000)));
+      msgs.push(...turn(i, { output: "x".repeat(4_000) }));
+    }
+    for (let i = 23; i <= 30; i++) {
+      msgs.push(...turn(i, { output: "w".repeat(800) }));
+    }
+
+    const ePrefix = new GenerationalEngine({ sessionId: `s${++session}`, storageRoot: root });
+    const eEndpoint = new GenerationalEngine({ sessionId: `s${++session}`, storageRoot: root });
+
+    ePrefix.forceBatchFold(msgs, baseRuntime);
+    eEndpoint.forceBatchFold(msgs, baseRuntime);
+
+    // Append 12 large cold turns followed by 8 compact hot turns: profitable under true
+    // prefix caching (small S), deferred under endpoint-only caching (large frozen prefix).
+    const extended = [...msgs];
+    for (let i = 31; i <= 42; i++) {
+      extended.push(...turn(i, { output: "y".repeat(20_000) }));
+    }
+    for (let i = 43; i <= 50; i++) {
+      extended.push(...turn(i, { output: "z".repeat(800) }));
+    }
+
+    const resPrefix = ePrefix.projectMessages(extended, { ...baseRuntime, flushPrefixMissRatio: 0 });
+    const resEndpoint = eEndpoint.projectMessages(extended, { ...baseRuntime, flushPrefixMissRatio: 1 });
+
+    assert.equal(resPrefix.didFlush, true, "prefix-cached session should flush at break-even");
+    assert.equal(resEndpoint.didFlush, false, "endpoint-only session should defer flush until larger batch");
+    assert.equal(resEndpoint.gateDecision.reason, "not_profitable");
+    assert.ok(resEndpoint.gateDecision.recomputePenalty > resPrefix.gateDecision.recomputePenalty * 3);
+  });
 });
