@@ -29,14 +29,30 @@ import type {
 
 // Hot turns are re-billed at full price on every flush, so v2 keeps far fewer than v1's 30%.
 const HOT_RATIO = 0.13;
-// Fetching a result back costs a whole extra request, so small ones stay readable. In the replay the
-// bill is flat from 240 to 1,600 characters, so this keeps as much as it can without paying for it.
-const INLINE_CHARS = 1_000;
 // Code is archived much sooner: the title and trail already say what it did.
 const HIDDEN_CODE_CHARS = 240;
 const INLINE_ERROR_CHARS = 2_000;
 // Only the latest result of these tools matters, and the model steers by it.
 const STATE_TOOLS = new Set(["todo"]);
+// Disk- and archive-backed tools whose output is already persisted locally, so archiving above
+// retrievableInlineChars avoids carrying slices, search output, or re-fetched refs in capsules.
+const RETRIEVABLE_TOOLS = new Set([
+  "read",
+  "read_file",
+  "read_text_file",
+  "get_file",
+  "view",
+  "grep",
+  "rg",
+  "ripgrep",
+  "find",
+  "find_files",
+  "glob",
+  "ls",
+  "list_dir",
+  "list_files",
+  "read_ref",
+]);
 const FAULT_LINE_CHARS = 30;
 const FAULT_CHARS = 400;
 
@@ -431,7 +447,7 @@ export class GenerationalEngine implements ContextEngine {
     const args = typeof call.arguments.code === "string" ? call.arguments.code : JSON.stringify(call.arguments);
     // An outdated plan beside the current one could be followed by mistake.
     const outdated = STATE_TOOLS.has(call.name) && !isLatestState;
-    const limit = result?.isError || isLatestState ? INLINE_ERROR_CHARS : outdated ? 0 : INLINE_CHARS;
+    const limit = result?.isError || isLatestState ? INLINE_ERROR_CHARS : outdated ? 0 : this.inlineLimitFor(call.name);
     const fits = output.length <= limit;
     const needsRef = !fits || images.length > 0 || args.length > HIDDEN_CODE_CHARS;
     const prefix = `${needsRef ? `#${refId} ` : ""}${call.name}`;
@@ -446,6 +462,20 @@ export class GenerationalEngine implements ContextEngine {
     else if (fits) line += ` => ${output || "(empty)"}`;
     lines.push(line);
     return needsRef ? { refId, text: `${args}\n\n--- output ---\n${output}`, images, outputMoved: !fits || images.length > 0 } : undefined;
+  }
+
+  private inlineLimitFor(toolName: string): number {
+    const general =
+      Number.isFinite(this.config.inlineChars) && this.config.inlineChars >= 0
+        ? Math.floor(this.config.inlineChars)
+        : DEFAULT_ENGINE_SETTINGS.inlineChars;
+    const normalized = toolName.trim().toLowerCase();
+    if (!RETRIEVABLE_TOOLS.has(normalized)) return general;
+    const retrievable =
+      Number.isFinite(this.config.retrievableInlineChars) && this.config.retrievableInlineChars >= 0
+        ? Math.floor(this.config.retrievableInlineChars)
+        : DEFAULT_ENGINE_SETTINGS.retrievableInlineChars;
+    return Math.min(general, retrievable);
   }
 
   /**

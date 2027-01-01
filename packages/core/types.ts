@@ -52,6 +52,10 @@ export interface EngineConfig {
   enableHsaEmptyWrap: boolean;
   /** Maximum UTF-8 bytes returned by a single read_ref call (0 disables cap). */
   maxReadRefBytes: number;
+  /** Maximum characters of a non-error tool result inlined verbatim inside a capsule. */
+  inlineChars: number;
+  /** Maximum characters inlined for disk- or archive-backed tools (read, grep, ls, find, read_ref). */
+  retrievableInlineChars: number;
 }
 
 export type EngineConfigInput = Partial<EngineConfig> & {
