@@ -256,7 +256,7 @@ Thanks to everyone who has helped improve VCTX:
 - [@ahmetipkin](https://github.com/ahmetipkin): much smaller session files through incremental checkpoints ([#6](https://github.com/nethangabrielb/vctx/pull/6))
 - [@kakkoyun](https://github.com/kakkoyun): private storage outside project folders and the `read_ref` guard ([#12](https://github.com/nethangabrielb/vctx/pull/12))
 - [@ardatarhan](https://github.com/ardatarhan): kept empty JSON files intact in file reads ([#30](https://github.com/nethangabrielb/vctx/pull/30))
-- [@niltecedu](https://github.com/niltecedu): kept archived context cached across flushes on Anthropic models ([#43](https://github.com/nethangabrielb/vctx/pull/43))
+- [@niltecedu](https://github.com/niltecedu): kept archived context cached across Anthropic flushes and fixed mixed cache lifetimes ([#43](https://github.com/nethangabrielb/vctx/pull/43), [#45](https://github.com/nethangabrielb/vctx/pull/45)), improved flush cost estimates for endpoint-only caches ([#42](https://github.com/nethangabrielb/vctx/pull/42)), and reduced capsule size with tool-specific inline limits ([#47](https://github.com/nethangabrielb/vctx/pull/47))
 
 ---
 
