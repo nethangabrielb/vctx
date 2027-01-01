@@ -7,6 +7,7 @@ import { GenerationalEngine } from "../packages/core/generations.ts";
 import type { RuntimeContextInfo, VctxMessageLike } from "../packages/core/types.ts";
 import { dataNames, describeOmpCall, helperSignatures } from "../packages/omp-vctx/omp-capsule.ts";
 import { describePiCall } from "../packages/pi-vctx/pi-capsule.ts";
+import { buildConfig } from "../packages/runtime/settings.ts";
 
 type Msg = VctxMessageLike & Record<string, unknown>;
 const root = mkdtempSync(path.join(tmpdir(), "vctx-gen-"));
@@ -125,7 +126,7 @@ describe("GenerationalEngine", () => {
   });
 
   it("shows a result of a few lines instead of making the model fetch it", () => {
-    const answer = "decision: both targets, keep credentials\n".repeat(20).trim();
+    const answer = "decision: both targets, keep credentials\n".repeat(10).trim();
     const projected = engine().forceBatchFold([user(1), ...turn(1, { output: answer }), ...Array.from({ length: 20 }, (_, i) => turn(i + 2)).flat()], runtime).messages;
     assert.ok(capsule(projected).includes(answer));
     assert.match(capsule(projected), /#obs_001/, "long code is still archived");
@@ -207,6 +208,80 @@ describe("GenerationalEngine", () => {
     } finally {
       rmSync(firstRoot, { recursive: true, force: true });
       rmSync(emptyRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("applies tighter default inline limits to retrievable tools while keeping errors and short bash output inline", () => {
+    const e = engine();
+    const all = [
+      user(1),
+      // Disk/archive-backed tools: <= 240 chars stay inline, > 240 chars archive to #obs_###
+      ...turn(1, { name: "read", code: "src/a.ts", output: "a".repeat(240) }),
+      ...turn(2, { name: "read", code: "src/b.ts", output: "b".repeat(300) }),
+      ...turn(3, { name: "grep", code: "pattern", output: "g".repeat(300) }),
+      ...turn(4, { name: "read_ref", code: "obs_001", output: "r".repeat(300) }),
+      // General tools: <= 500 chars stay inline, > 500 chars archive to #obs_###
+      ...turn(5, { name: "bash", code: "cargo test", output: "o".repeat(450) }),
+      ...turn(6, { name: "bash", code: "cargo bench", output: "v".repeat(650) }),
+      // Errors stay inline up to INLINE_ERROR_CHARS (2000) even for read/bash
+      ...turn(7, { name: "read", code: "missing.ts", output: "e".repeat(900), isError: true }),
+      ...Array.from({ length: 20 }, (_, i) => turn(i + 8)).flat(),
+    ];
+    const text = capsule(e.forceBatchFold(all, runtime).messages);
+    assert.match(text, /read: Step 1 => a{240}/);
+    assert.match(text, /#obs_\d+ read: Step 2 \| 1 lines, 300B/);
+    assert.doesNotMatch(text, /b{300}/);
+    assert.match(text, /#obs_\d+ grep: Step 3 \| 1 lines, 300B/);
+    assert.doesNotMatch(text, /g{300}/);
+    assert.match(text, /#obs_\d+ read_ref: Step 4 \| 1 lines, 300B/);
+    assert.doesNotMatch(text, /r{300}/);
+    assert.match(text, /bash: Step 5 => o{450}/);
+    assert.match(text, /#obs_\d+ bash: Step 6 \| 1 lines, 650B/);
+    assert.doesNotMatch(text, /v{650}/);
+    assert.match(text, /read: Step 7 => ERROR e{900}/);
+  });
+
+  it("supports programmatic inlineChars/retrievableInlineChars overrides and VCTX_INLINE_CHARS env", () => {
+    // Programmatic clamp: retrievableInlineChars cannot exceed inlineChars
+    const clamped = new GenerationalEngine(
+      { sessionId: `s${++session}`, storageRoot: root, inlineChars: 100, retrievableInlineChars: 400 },
+      describeOmpCall,
+    );
+    const msgs = [
+      user(1),
+      ...turn(1, { name: "read", code: "src/a.ts", output: "x".repeat(150) }),
+      ...turn(2, { name: "bash", code: "echo hi", output: "y".repeat(80) }),
+      ...Array.from({ length: 20 }, (_, i) => turn(i + 3)).flat(),
+    ];
+    const clampedText = capsule(clamped.forceBatchFold(msgs, runtime).messages);
+    assert.match(clampedText, /#obs_\d+ read: Step 1 \| 1 lines, 150B/);
+    assert.match(clampedText, /bash: Step 2 => y{80}/);
+
+    // VCTX_INLINE_CHARS env override sets both limits when valid, falls back cleanly when invalid/unset
+    const prev = process.env.VCTX_INLINE_CHARS;
+    try {
+      delete process.env.VCTX_INLINE_CHARS;
+      const def = buildConfig("s_def", root);
+      assert.equal(def.inlineChars, 500);
+      assert.equal(def.retrievableInlineChars, 240);
+
+      process.env.VCTX_INLINE_CHARS = "1000";
+      const legacy = buildConfig("s_legacy", root);
+      assert.equal(legacy.inlineChars, 1000);
+      assert.equal(legacy.retrievableInlineChars, 1000);
+
+      process.env.VCTX_INLINE_CHARS = "0";
+      const zero = buildConfig("s_zero", root);
+      assert.equal(zero.inlineChars, 0);
+      assert.equal(zero.retrievableInlineChars, 0);
+
+      process.env.VCTX_INLINE_CHARS = "-5";
+      const bad = buildConfig("s_bad", root);
+      assert.equal(bad.inlineChars, 500);
+      assert.equal(bad.retrievableInlineChars, 240);
+    } finally {
+      if (prev === undefined) delete process.env.VCTX_INLINE_CHARS;
+      else process.env.VCTX_INLINE_CHARS = prev;
     }
   });
 });

@@ -39,6 +39,16 @@ export function expandPath(raw: string, cwd: string): string {
 }
 
 export function buildConfig(sessionId: string, storageRoot: string): EngineConfigInput {
+  const inlineEnvRaw = process.env.VCTX_INLINE_CHARS?.trim();
+  const inlineEnvParsed = inlineEnvRaw ? Number(inlineEnvRaw) : Number.NaN;
+  const hasValidInlineOverride = Number.isFinite(inlineEnvParsed) && inlineEnvParsed >= 0;
+  const inlineChars = hasValidInlineOverride
+    ? Math.floor(inlineEnvParsed)
+    : DEFAULT_ENGINE_SETTINGS.inlineChars;
+  const retrievableInlineChars = hasValidInlineOverride
+    ? inlineChars
+    : DEFAULT_ENGINE_SETTINGS.retrievableInlineChars;
+
   return {
     sessionId,
     storageRoot,
@@ -79,6 +89,8 @@ export function buildConfig(sessionId: string, storageRoot: string): EngineConfi
     maxReadRefBytes: Math.floor(
       parseEnvNumber("VCTX_READ_REF_MAX_BYTES", DEFAULT_ENGINE_SETTINGS.maxReadRefBytes, 0),
     ),
+    inlineChars,
+    retrievableInlineChars,
   };
 }
 
